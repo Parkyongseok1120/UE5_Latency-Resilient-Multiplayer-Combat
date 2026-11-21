@@ -309,6 +309,11 @@ void UWeaponFireComponent::SetADS(bool bNewADS)
 
 void UWeaponFireComponent::ServerSetADS_Implementation(bool bNewADS)
 {
+	const ACombatCharacter* Character = GetWeapon() ? GetWeapon()->GetOwningCharacter() : nullptr;
+	if (!Character || !Character->GetController() || CombatState == ECombatState::Dead)
+	{
+		return;
+	}
 	SetADS(bNewADS);
 }
 

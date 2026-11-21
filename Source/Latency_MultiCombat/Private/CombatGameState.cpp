@@ -72,7 +72,8 @@ bool ACombatGameState::SetExperiment(bool bRewindEnabled, int32 PacketLagMs, uin
 bool ACombatGameState::SetScenario(const FCombatScenarioSettings& Settings, uint32 ExpectedRevision)
 {
 	if (!HasAuthority() || !SupportsLiveExperiments() || ExpectedRevision != Experiment.Revision ||
-		!Settings.IsValid() || ScenarioRunner->IsBusy())
+		!Settings.IsValid() || ScenarioRunner->IsBusy() ||
+		!FCombatExperimentState::IsValidLag(Experiment.PacketLagMs))
 	{
 		return false;
 	}

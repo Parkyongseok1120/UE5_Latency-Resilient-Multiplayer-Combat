@@ -1,4 +1,6 @@
 #include "CombatPlayerController.h"
+#include "CombatHUD.h"
+#include "Data/CombatExperimentPresetsDataAsset.h"
 #include "Components/CombatTelemetryComponent.h"
 #include "Components/CombatFeedbackComponent.h"
 #include "Components/CombatTimeSyncComponent.h"
@@ -86,58 +88,64 @@ void ACombatPlayerController::ClientExperimentRequestResult_Implementation(bool 
 	}
 }
 
+ACombatHUD* ACombatPlayerController::GetCombatHUD() const
+{
+	return Cast<ACombatHUD>(GetHUD());
+}
+
 void ACombatPlayerController::ToggleExperimentPanel()
 {
-	if (!IsLocalController())
+	if (ACombatHUD* CombatHUD = IsLocalController() ? GetCombatHUD() : nullptr)
 	{
-		return;
+		CombatHUD->SetTelemetryPanelOpen(!CombatHUD->IsTelemetryPanelOpen());
 	}
-	bExperimentPanelOpen = !bExperimentPanelOpen;
-	if (!bExperimentPanelOpen)
-	{
-		SetExperimentCursor(false);
-	}
+}
+
+bool ACombatPlayerController::IsExperimentPanelOpen() const
+{
+	const ACombatHUD* CombatHUD = GetCombatHUD();
+	return CombatHUD && CombatHUD->IsTelemetryPanelOpen();
 }
 
 void ACombatPlayerController::ToggleExperimentCursor()
 {
-	if (!IsLocalController())
-	{
-		return;
-	}
-	if (!bShowMouseCursor)
-	{
-		bExperimentPanelOpen = true;
-	}
-	SetExperimentCursor(!bShowMouseCursor);
+	SetExperimentControlsOpen(!IsExperimentControlsOpen());
 }
 
-void ACombatPlayerController::SetExperimentCursor(bool bVisible)
+void ACombatPlayerController::SetExperimentControlsOpen(bool bOpen)
 {
-	if (bShowMouseCursor == bVisible)
+	if (ACombatHUD* CombatHUD = IsLocalController() ? GetCombatHUD() : nullptr)
 	{
-		return;
+		CombatHUD->SetExperimentControlsOpen(bOpen);
 	}
-	bShowMouseCursor = bVisible;
-	bEnableClickEvents = bShowMouseCursor;
-	SetIgnoreLookInput(bShowMouseCursor);
-	SetIgnoreMoveInput(bShowMouseCursor);
-	if (bShowMouseCursor)
+}
+
+bool ACombatPlayerController::IsExperimentControlsOpen() const
+{
+	const ACombatHUD* CombatHUD = GetCombatHUD();
+	return CombatHUD && CombatHUD->IsExperimentControlsOpen();
+}
+
+void ACombatPlayerController::HandleExperimentControlsActivated(bool bActive)
+{
+	if (ACombatHUD* CombatHUD = GetCombatHUD())
 	{
-		if (const ACombatCharacter* CombatPawn = Cast<ACombatCharacter>(GetPawn()); CombatPawn && CombatPawn->GetWeapon())
-		{
-			CombatPawn->GetWeapon()->Fire->SetTriggerHeld(false);
-			CombatPawn->GetWeapon()->Fire->SetADS(false);
-		}
-		FInputModeGameAndUI Mode;
-		Mode.SetHideCursorDuringCapture(false);
-		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-		SetInputMode(Mode);
+		CombatHUD->HandleExperimentControlsActivated(bActive);
 	}
-	else
+}
+
+void ACombatPlayerController::ReleaseCombatInput()
+{
+	if (const ACombatCharacter* CombatPawn = Cast<ACombatCharacter>(GetPawn()); CombatPawn && CombatPawn->GetWeapon())
 	{
-		SetInputMode(FInputModeGameOnly());
+		CombatPawn->GetWeapon()->Fire->SetTriggerHeld(false);
+		CombatPawn->GetWeapon()->Fire->SetADS(false);
 	}
+}
+
+bool ACombatPlayerController::IsCombatInputBlockedByUI() const
+{
+	return bShowMouseCursor || IsExperimentControlsOpen();
 }
 
 void ACombatPlayerController::ToggleExperimentRewind()
@@ -152,9 +160,10 @@ void ACombatPlayerController::CycleExperimentLag()
 {
 	if (const ACombatGameState* State = GetWorld()->GetGameState<ACombatGameState>())
 	{
-		const int32 Lag = State->Experiment.PacketLagMs;
-		const int32 Next = Lag < 200 ? (Lag / 50 + 1) * 50 : Lag < 500 ? 500 : 0;
-		RequestExperiment(State->LagCompensation.bEnabled, Next);
+		const ACombatHUD* CombatHUD = GetCombatHUD();
+		const UCombatExperimentPresetsDataAsset* Presets = UCombatExperimentPresetsDataAsset::Resolve(
+			CombatHUD ? CombatHUD->GetExperimentPresets() : nullptr);
+		RequestExperiment(State->LagCompensation.bEnabled, Presets->GetNextLagPreset(State->Experiment.PacketLagMs));
 	}
 }
 

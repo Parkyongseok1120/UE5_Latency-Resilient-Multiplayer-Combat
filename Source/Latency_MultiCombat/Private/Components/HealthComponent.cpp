@@ -41,6 +41,7 @@ void UHealthComponent::ResetForRespawn()
 	CurrentHealth = MaxHealth;
 	CurrentArmor = SpawnArmor;
 	bIsDead = false;
+	BroadcastVitalsChanged();
 	GetOwner()->ForceNetUpdate();
 }
 
@@ -57,6 +58,7 @@ void UHealthComponent::ApplyDamage(float Amount)
 	{
 		MarkDead();
 	}
+	BroadcastVitalsChanged();
 	GetOwner()->ForceNetUpdate();
 }
 
@@ -68,6 +70,7 @@ void UHealthComponent::MarkDead()
 	}
 	bIsDead = true;
 	OnDeath.Broadcast();
+	BroadcastVitalsChanged();
 	GetOwner()->ForceNetUpdate();
 }
 
@@ -78,6 +81,7 @@ void UHealthComponent::Heal(float Amount)
 		return;
 	}
 	CurrentHealth = FMath::Min(MaxHealth, CurrentHealth + Amount);
+	BroadcastVitalsChanged();
 	GetOwner()->ForceNetUpdate();
 }
 
@@ -93,5 +97,16 @@ void UHealthComponent::RestoreExperimentVitals(const FCharacterStats& Stats, flo
 	ArmorAbsorptionRatio = Resolved.ArmorAbsorptionRatio;
 	CurrentHealth = FMath::Clamp(Health, 1.f, MaxHealth);
 	CurrentArmor = FMath::Clamp(Armor, 0.f, SpawnArmor);
+	BroadcastVitalsChanged();
 	GetOwner()->ForceNetUpdate();
+}
+
+void UHealthComponent::OnRep_Vitals()
+{
+	BroadcastVitalsChanged();
+}
+
+void UHealthComponent::BroadcastVitalsChanged()
+{
+	OnVitalsChanged.Broadcast(this);
 }

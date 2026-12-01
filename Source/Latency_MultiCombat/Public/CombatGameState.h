@@ -11,6 +11,10 @@
 class ACombatPlayerState;
 class URewindBenchmarkComponent;
 class UCombatScenarioComponent;
+class ACombatGameState;
+DECLARE_MULTICAST_DELEGATE_OneParam(FCombatMatchChanged, const ACombatGameState*);
+DECLARE_MULTICAST_DELEGATE_OneParam(FCombatRosterChanged, const ACombatGameState*);
+DECLARE_MULTICAST_DELEGATE_OneParam(FCombatExperimentChanged, const ACombatGameState*);
 
 UCLASS()
 class LATENCY_MULTICOMBAT_API ACombatGameState : public AGameStateBase
@@ -33,10 +37,10 @@ public:
 	static bool SupportsLiveExperiments();
 
 	// Team scores (total kills per team)
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Match, BlueprintReadOnly)
 	int32 RedTeamScore;
 
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Match, BlueprintReadOnly)
 	int32 BlueTeamScore;
 
 	// Win condition (SSOT: configured in editor)
@@ -44,11 +48,18 @@ public:
 	int32 ScoreToWin = 50;
 
 	// Match state
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Match, BlueprintReadOnly)
 	bool bMatchEnded;
 
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Match, BlueprintReadOnly)
 	ETeamSide WinningTeam;
+
+	// 변경 알림. 서버 쓰기와 클라이언트 OnRep 양쪽에서 발화한다.
+	FCombatMatchChanged OnMatchChanged;
+	FCombatRosterChanged OnRosterChanged;
+	FCombatExperimentChanged OnExperimentChanged;
+	virtual void AddPlayerState(APlayerState* PlayerState) override;
+	virtual void RemovePlayerState(APlayerState* PlayerState) override;
 
 	// --- Team Management ---
 	int32 GetTeamMemberCount(ETeamSide Team) const;
@@ -69,6 +80,7 @@ public:
 		{
 			BlueTeamScore++;
 		}
+		OnMatchChanged.Broadcast(this);
 		ForceNetUpdate();
 	}
 	FORCEINLINE bool CheckWinCondition() const
@@ -83,4 +95,6 @@ protected:
 private:
 	UFUNCTION()
 	void OnRep_Experiment();
+	UFUNCTION()
+	void OnRep_Match();
 };

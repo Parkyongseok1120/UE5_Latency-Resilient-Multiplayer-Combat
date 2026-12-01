@@ -17,8 +17,7 @@ void UWeaponAmmoComponent::Initialize(const FWeaponStats& Stats)
 	{
 		return;
 	}
-	MagazineAmmo = Stats.MagazineSize;
-	ReserveAmmo = Stats.ReserveAmmo;
+	SetAmmo(Stats.MagazineSize, Stats.ReserveAmmo);
 	GetOwner()->ForceNetUpdate();
 }
 
@@ -35,7 +34,7 @@ bool UWeaponAmmoComponent::ConsumeRound()
 	{
 		return false;
 	}
-	--MagazineAmmo;
+	SetAmmo(MagazineAmmo - 1, ReserveAmmo);
 	GetOwner()->ForceNetUpdate();
 	return true;
 }
@@ -91,8 +90,7 @@ void UWeaponAmmoComponent::FinishReload()
 		return;
 	}
 	const int32 Transfer = FMath::Min(Weapon->GetStats().MagazineSize - MagazineAmmo, ReserveAmmo);
-	MagazineAmmo += Transfer;
-	ReserveAmmo -= Transfer;
+	SetAmmo(MagazineAmmo + Transfer, ReserveAmmo - Transfer);
 	bIsReloading = false;
 	OnReloadChanged.Broadcast();
 	GetOwner()->ForceNetUpdate();
@@ -115,8 +113,20 @@ void UWeaponAmmoComponent::RestoreExperimentAmmo(int32 Magazine, int32 Reserve)
 		return;
 	}
 	CancelReload();
-	MagazineAmmo = FMath::Clamp(Magazine, 0, Weapon->GetStats().MagazineSize);
-	ReserveAmmo = FMath::Clamp(Reserve, 0, Weapon->GetStats().ReserveAmmo);
+	SetAmmo(FMath::Clamp(Magazine, 0, Weapon->GetStats().MagazineSize),
+		FMath::Clamp(Reserve, 0, Weapon->GetStats().ReserveAmmo));
 	OnReloadChanged.Broadcast();
 	GetOwner()->ForceNetUpdate();
+}
+
+void UWeaponAmmoComponent::SetAmmo(int32 Magazine, int32 Reserve)
+{
+	MagazineAmmo = Magazine;
+	ReserveAmmo = Reserve;
+	OnAmmoChanged.Broadcast(this);
+}
+
+void UWeaponAmmoComponent::OnRep_Ammo()
+{
+	OnAmmoChanged.Broadcast(this);
 }

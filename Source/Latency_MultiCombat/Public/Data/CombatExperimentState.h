@@ -10,21 +10,21 @@ enum class ECombatExperimentKind : uint8
 	RewindComparison
 };
 
-USTRUCT()
+USTRUCT(BlueprintType)
 struct FCombatScenarioSettings
 {
 	GENERATED_BODY()
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Scenario")
 	ECombatExperimentKind Kind = ECombatExperimentKind::RewindComparison;
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Scenario")
 	bool bMovingTarget = true;
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Scenario")
 	bool bIntentionalMisses = false;
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Scenario")
 	int32 DistanceMeters = 18;
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Scenario")
 	int32 ShotsPerRun = 24;
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = "Scenario")
 	int32 Repetitions = 1;
 	bool IsValid() const
 	{

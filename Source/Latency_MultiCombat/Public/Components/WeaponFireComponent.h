@@ -12,6 +12,7 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FBaselineShotFeedback, uint32, bool);
 DECLARE_MULTICAST_DELEGATE_OneParam(FBaselineHitConfirmed, uint32);
 DECLARE_MULTICAST_DELEGATE_OneParam(FWeaponStateChanged, ECombatState);
 DECLARE_MULTICAST_DELEGATE_OneParam(FCombatShotResult, const FCombatShotResponse&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FWeaponFireModeChanged, bool /*bAutomatic*/);
 
 USTRUCT()
 struct FCombatFireModeState
@@ -49,6 +50,8 @@ public:
 	FBaselineHitConfirmed OnHitConfirmed;
 	FWeaponStateChanged OnStateChanged;
 	FCombatShotResult OnShotResult;
+	// 로컬 예측(B키), 서버 쓰기, OnRep 어디서 바뀌어도 발화한다.
+	FWeaponFireModeChanged OnFireModeChanged;
 
 protected:
 	virtual void BeginPlay() override;
@@ -71,6 +74,8 @@ private:
 	void ClientShotResult(FCombatShotResponse Response);
 	UFUNCTION()
 	void OnRep_CombatState();
+	UFUNCTION()
+	void OnRep_FireMode();
 	EShotRejection ValidateCommand(const FCombatShotCommand& Command);
 	void SetCombatState(ECombatState NewState);
 	void RefreshCombatState();
@@ -82,7 +87,7 @@ private:
 	ECombatState CombatState = ECombatState::Idle;
 	UPROPERTY(Replicated)
 	bool bIsADS = false;
-	UPROPERTY(Replicated)
+	UPROPERTY(ReplicatedUsing = OnRep_FireMode)
 	FCombatFireModeState FireMode;
 	bool bPredictedAutomaticFire = true;
 	uint32 PredictedFireModeRevision = 0;

@@ -25,6 +25,7 @@
 #include "Components/CombatTimeSyncComponent.h"
 #include "Components/CombatScenarioComponent.h"
 #include "CombatHUD.h"
+#include "UI/ViewModels/CombatExperimentViewModel.h"
 #include "Engine/NetDriver.h"
 #include "Components/CombatFeedbackComponent.h"
 #include "Components/CharacterPresentationComponent.h"
@@ -753,7 +754,7 @@ void UCombatBenchmarkComponent::CheckLiveScenario()
 		FParse::Param(FCommandLine::Get(), TEXT("FPSBenchmarkCapture")))
 	{
 		CapturedScenarioRun = Run.RunId;
-		if (!PC->bShowMouseCursor) { PC->ToggleExperimentCursor(); }
+		if (!PC->IsExperimentControlsOpen()) { PC->SetExperimentControlsOpen(true); }
 		FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() /
 			FString::Printf(TEXT("LiveExperiments/Scenario-Miss%s-%s.png"),
 				Run.Settings.bIntentionalMisses ? TEXT("On") : TEXT("Off"), bShooter ? TEXT("Shooter") : TEXT("Observer")), false, false);
@@ -786,12 +787,12 @@ void UCombatBenchmarkComponent::CheckLiveScenario()
 		const bool bExpected = Run.RunId == 1 ? Run.Off.Shots == 6 && Run.On.Shots == 0 : Run.Off.Shots == 4 && Run.On.Shots == 4;
 		if (!bExpected) { Finish(false, TEXT("scenario repetition or policy totals mismatch")); return; }
 	}
-	if (!PC->bShowMouseCursor) { PC->ToggleExperimentCursor(); return; }
-	ACombatHUD* HUD = Cast<ACombatHUD>(PC->GetHUD());
-	if (HUD && !HUD->CanInteractWithExperimentPanel()) { return; }
-	if (HUD && Run.RunId == 0)
+	if (!PC->IsExperimentControlsOpen()) { PC->SetExperimentControlsOpen(true); return; }
+	const ACombatHUD* HUD = Cast<ACombatHUD>(PC->GetHUD());
+	UCombatExperimentViewModel* ExperimentVM = HUD ? HUD->GetExperimentViewModel() : nullptr;
+	if (ExperimentVM && Run.RunId == 0 && !ExperimentVM->IsSettingsTabOpen())
 	{
-		HUD->NotifyHitBoxClick(TEXT("ScenarioTab"));
+		ExperimentVM->ToggleSettingsTab();
 	}
 	ScenarioRequestedRun = NextRun;
 	PC->RequestScenarioRunning(true);

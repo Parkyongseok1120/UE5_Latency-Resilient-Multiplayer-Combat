@@ -23,5 +23,17 @@ void ACombatPlayerState::HandleDeath()
 		return;
 	}
 	++DeathCount;
+	OnStatsChanged.Broadcast(this);
 	ForceNetUpdate();
+}
+
+void ACombatPlayerState::OnRep_Stats()
+{
+	OnStatsChanged.Broadcast(this);
+}
+
+void ACombatPlayerState::OnRep_PlayerName()
+{
+	Super::OnRep_PlayerName();
+	OnStatsChanged.Broadcast(this);
 }

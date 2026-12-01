@@ -12,6 +12,7 @@ class UCombatSmokeComponent;
 class UCombatTelemetryComponent;
 class UCombatTimeSyncComponent;
 class UCombatFeedbackComponent;
+class ACombatHUD;
 
 UCLASS()
 class LATENCY_MULTICOMBAT_API ACombatPlayerController : public APlayerController
@@ -40,17 +41,24 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerScenarioSample(uint32 RunId, int32 Pass, int32 SampleIndex, FCombatShotResponse Response, float AckMs);
 	bool IsExperimentRequestPending() const;
+	// UI 표시 상태는 HUD의 Experiment ViewModel이 소유한다. 아래는 입력을 HUD로 전달하는 얇은 진입점이다.
 	void ToggleExperimentPanel();
-	bool IsExperimentPanelOpen() const { return bExperimentPanelOpen; }
+	bool IsExperimentPanelOpen() const;
 	void ToggleExperimentCursor();
+	void SetExperimentControlsOpen(bool bOpen);
+	bool IsExperimentControlsOpen() const;
+	// 조작 패널 위젯의 활성/비활성(Back 키 포함)을 HUD에 반영한다.
+	void HandleExperimentControlsActivated(bool bActive);
+	// UI가 열리면 누르고 있던 발사·정조준을 해제한다.
+	void ReleaseCombatInput();
+	bool IsCombatInputBlockedByUI() const;
 	void ToggleExperimentRewind();
 	void CycleExperimentLag();
 	void ResetExperimentMetrics();
 	const FString& GetExperimentNotice() const { return ExperimentNotice; }
 
 private:
-	void SetExperimentCursor(bool bVisible);
-	bool bExperimentPanelOpen = false;
+	ACombatHUD* GetCombatHUD() const;
 	UFUNCTION(Server, Reliable)
 	void ServerSetExperiment(bool bRewindEnabled, int32 PacketLagMs, uint32 ExpectedRevision);
 	UFUNCTION(Server, Reliable)

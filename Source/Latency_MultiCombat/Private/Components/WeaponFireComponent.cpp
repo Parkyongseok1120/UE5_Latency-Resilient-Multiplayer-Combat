@@ -119,6 +119,7 @@ void UWeaponFireComponent::SetAutomaticFire(bool bNewAutomatic, uint32 Revision)
 		bPredictedAutomaticFire = bNewAutomatic;
 		PredictedFireModeRevision = Revision;
 		ServerSetAutomaticFire(bNewAutomatic, Revision);
+		OnFireModeChanged.Broadcast(IsAutomaticFire());
 	}
 	else
 	{
@@ -131,7 +132,13 @@ void UWeaponFireComponent::SetAutomaticFire(bool bNewAutomatic, uint32 Revision)
 		GetOwner()->ForceNetUpdate();
 		UE_LOG(LogTemp, Display, TEXT("[FireMode] Server %s Mode=%s Revision=%u"), *GetOwner()->GetName(),
 			FireMode.bAutomatic ? TEXT("Automatic") : TEXT("Single"), FireMode.Revision);
+		OnFireModeChanged.Broadcast(IsAutomaticFire());
 	}
+}
+
+void UWeaponFireComponent::OnRep_FireMode()
+{
+	OnFireModeChanged.Broadcast(IsAutomaticFire());
 }
 
 void UWeaponFireComponent::ServerSetAutomaticFire_Implementation(bool bNewAutomatic, uint32 Revision)

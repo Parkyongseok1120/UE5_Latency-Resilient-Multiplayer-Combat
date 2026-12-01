@@ -6,6 +6,7 @@
 #include "WeaponAmmoComponent.generated.h"
 
 DECLARE_MULTICAST_DELEGATE(FWeaponReloadChanged);
+DECLARE_MULTICAST_DELEGATE_OneParam(FWeaponAmmoChanged, const class UWeaponAmmoComponent*);
 
 UCLASS(ClassGroup = (Combat), meta = (BlueprintSpawnableComponent))
 class LATENCY_MULTICOMBAT_API UWeaponAmmoComponent : public UActorComponent
@@ -26,6 +27,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Ammo")
 	bool IsReloading() const { return bIsReloading; }
 	FWeaponReloadChanged OnReloadChanged;
+	// 서버 쓰기와 소유 클라이언트 OnRep에서 발화한다(탄약은 COND_OwnerOnly).
+	FWeaponAmmoChanged OnAmmoChanged;
 
 protected:
 	virtual void TickComponent(
@@ -35,9 +38,12 @@ protected:
 private:
 	UFUNCTION(Server, Reliable)
 	void ServerStartReload();
-	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
+	UFUNCTION()
+	void OnRep_Ammo();
+	void SetAmmo(int32 Magazine, int32 Reserve);
+	UPROPERTY(ReplicatedUsing = OnRep_Ammo, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
 	int32 MagazineAmmo = 0;
-	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
+	UPROPERTY(ReplicatedUsing = OnRep_Ammo, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
 	int32 ReserveAmmo = 0;
 	bool bIsReloading = false;
 	float ReloadEndTime = 0.f;

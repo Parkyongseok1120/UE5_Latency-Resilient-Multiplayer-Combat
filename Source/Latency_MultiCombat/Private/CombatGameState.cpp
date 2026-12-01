@@ -47,6 +47,7 @@ void ACombatGameState::InitializeExperiment()
 		Experiment.PacketLagMs = Driver->PacketSimulationSettings.PktLag;
 	}
 #endif
+	OnExperimentChanged.Broadcast(this);
 	ForceNetUpdate();
 }
 
@@ -85,6 +86,7 @@ void ACombatGameState::OnRep_Experiment()
 {
 	if (Experiment.Revision == 0)
 	{
+		OnExperimentChanged.Broadcast(this);
 		return;
 	}
 	LagCompensation.bEnabled = Experiment.bRewindEnabled;
@@ -98,6 +100,7 @@ void ACombatGameState::OnRep_Experiment()
 #endif
 	UE_LOG(LogTemp, Display, TEXT("[LiveExperiment] Mode=%d Revision=%u Rewind=%d OneWayLagMs=%d"),
 		GetNetMode(), Experiment.Revision, Experiment.bRewindEnabled, Experiment.PacketLagMs);
+	OnExperimentChanged.Broadcast(this);
 }
 
 int32 ACombatGameState::GetTeamMemberCount(ETeamSide Team) const
@@ -130,5 +133,23 @@ void ACombatGameState::EndMatch(ETeamSide Winner)
 	}
 	bMatchEnded = true;
 	WinningTeam = Winner;
+	OnMatchChanged.Broadcast(this);
 	ForceNetUpdate();
+}
+
+void ACombatGameState::OnRep_Match()
+{
+	OnMatchChanged.Broadcast(this);
+}
+
+void ACombatGameState::AddPlayerState(APlayerState* PlayerState)
+{
+	Super::AddPlayerState(PlayerState);
+	OnRosterChanged.Broadcast(this);
+}
+
+void ACombatGameState::RemovePlayerState(APlayerState* PlayerState)
+{
+	Super::RemovePlayerState(PlayerState);
+	OnRosterChanged.Broadcast(this);
 }

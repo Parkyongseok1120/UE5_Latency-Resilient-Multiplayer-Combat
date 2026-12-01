@@ -4,6 +4,7 @@
 #include "Components/CombatTelemetryComponent.h"
 #include "Components/CombatScenarioComponent.h"
 #include "CombatHUD.h"
+#include "UI/ViewModels/CombatExperimentViewModel.h"
 #include "InputCoreTypes.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include <limits>
@@ -44,83 +45,81 @@ bool FCombatExperimentControlsTest::RunTest(const FString& Parameters)
 	PC->SetAsLocalPlayerController();
 	PC->ClientSetHUD(ACombatHUD::StaticClass());
 	ACombatHUD* HUD = Cast<ACombatHUD>(PC->GetHUD());
-	if (!TestNotNull(TEXT("Controller owns the experiment HUD"), HUD))
+	UCombatExperimentViewModel* VM = HUD ? HUD->GetExperimentViewModel() : nullptr;
+	if (!TestNotNull(TEXT("Controller owns the experiment viewmodel"), VM))
 	{
 		return false;
 	}
 	ACombatGameState* State = Fixture.World->GetGameState<ACombatGameState>();
 	TestFalse(TEXT("Detailed telemetry starts collapsed"), PC->IsExperimentPanelOpen());
-	HUD->NotifyHitBoxClick(TEXT("Lag100"));
-	TestEqual(TEXT("Hidden cursor cannot operate HUD controls"), State->Experiment.Revision, uint32(0));
+	VM->SelectLag(100);
+	TestEqual(TEXT("Closed controls cannot change conditions"), State->Experiment.Revision, uint32(0));
 	PC->ToggleExperimentCursor();
-	TestTrue(TEXT("Cursor shortcut exposes the pointer"), PC->bShowMouseCursor && PC->bEnableClickEvents);
-	TestTrue(TEXT("Cursor shortcut reveals the detailed panel"), PC->IsExperimentPanelOpen());
-	HUD->NotifyHitBoxClick(TEXT("Lag100"));
-	TestEqual(TEXT("Moving panel buttons cannot be clicked"), State->Experiment.Revision, uint32(0));
-	Fixture.Advance(0.3f);
-	TestTrue(TEXT("Settled panel permits interaction"), HUD->CanInteractWithExperimentPanel());
-	HUD->NotifyHitBoxClick(TEXT("ScenarioTab"));
-	TestTrue(TEXT("HUD navigation blocks aim and movement"), PC->IsLookInputIgnored() && PC->IsMoveInputIgnored());
+	TestTrue(TEXT("Cursor shortcut opens the controls"), PC->IsExperimentControlsOpen() && VM->IsControlsOpen());
+	TestTrue(TEXT("Opening controls reveals the detailed panel"), PC->IsExperimentPanelOpen());
+	TestTrue(TEXT("Open controls block combat input"), PC->IsCombatInputBlockedByUI());
 	const int32 Ammo = CastChecked<ACombatCharacter>(PC->GetPawn())->GetWeapon()->Ammo->GetMagazineAmmo();
-	HUD->NotifyHitBoxClick(TEXT("Lag100"));
-	TestEqual(TEXT("HUD lag button changes the server setting"), State->Experiment.PacketLagMs, 100);
-	HUD->NotifyHitBoxClick(TEXT("RewindOff"));
-	TestFalse(TEXT("HUD rewind button changes the actual policy"), State->LagCompensation.bEnabled);
+	VM->SelectLag(100);
+	TestEqual(TEXT("Lag command changes the server setting"), State->Experiment.PacketLagMs, 100);
+	VM->SetRewindEnabled(false);
+	TestFalse(TEXT("Rewind command changes the actual policy"), State->LagCompensation.bEnabled);
 	PC->ToggleExperimentRewind();
 	TestTrue(TEXT("F6 toggles rewind"), State->LagCompensation.bEnabled);
 	PC->CycleExperimentLag();
-	TestEqual(TEXT("F7 selects the next delay"), State->Experiment.PacketLagMs, 150);
+	TestEqual(TEXT("F7 selects the next preset"), State->Experiment.PacketLagMs, 150);
 	PC->CycleExperimentLag();
 	PC->CycleExperimentLag();
 	TestEqual(TEXT("F7 includes the 500ms preset"), State->Experiment.PacketLagMs, 500);
 	PC->CycleExperimentLag();
-	TestEqual(TEXT("F7 wraps the highest delay back to zero"), State->Experiment.PacketLagMs, 0);
+	TestEqual(TEXT("F7 wraps the highest preset back to zero"), State->Experiment.PacketLagMs, 0);
 	const uint32 Previous = State->Experiment.Revision;
-	HUD->NotifyHitBoxClick(TEXT("ResetExperiment"));
-	TestEqual(TEXT("Reset button creates a fresh interval"), State->Experiment.Revision, Previous + 1);
-	HUD->NotifyHitBoxClick(TEXT("ScenarioBaseline"));
-	TestEqual(TEXT("HUD selects baseline preset"), State->Experiment.Scenario.Kind, ECombatExperimentKind::Baseline);
+	VM->ResetMetrics();
+	TestEqual(TEXT("Reset command creates a fresh interval"), State->Experiment.Revision, Previous + 1);
+	VM->ToggleSettingsTab();
+	TestTrue(TEXT("Settings tab is view state"), VM->IsSettingsTabOpen());
+	VM->SelectBaselinePreset();
+	TestEqual(TEXT("Baseline preset"), State->Experiment.Scenario.Kind, ECombatExperimentKind::Baseline);
 	TestFalse(TEXT("Baseline preset starts with a stationary target"), State->Experiment.Scenario.bMovingTarget);
-	HUD->NotifyHitBoxClick(TEXT("TargetMoving"));
-	HUD->NotifyHitBoxClick(TEXT("DistancePlus"));
-	HUD->NotifyHitBoxClick(TEXT("ShotsPlus"));
-	HUD->NotifyHitBoxClick(TEXT("RepeatsMinus"));
-	TestTrue(TEXT("HUD overrides target motion"), State->Experiment.Scenario.bMovingTarget);
-	TestEqual(TEXT("HUD changes distance"), State->Experiment.Scenario.DistanceMeters, 19);
-	TestEqual(TEXT("HUD changes shots per pass"), State->Experiment.Scenario.ShotsPerRun, 25);
-	TestEqual(TEXT("HUD changes repetitions"), State->Experiment.Scenario.Repetitions, 2);
-	HUD->NotifyHitBoxClick(TEXT("MissOn"));
+	TestEqual(TEXT("Baseline preset repetitions come from data"), State->Experiment.Scenario.Repetitions, 3);
+	VM->SetMovingTarget(true);
+	VM->AdjustDistance(1);
+	VM->AdjustShots(1);
+	VM->AdjustRepetitions(-1);
+	TestTrue(TEXT("Overrides target motion"), State->Experiment.Scenario.bMovingTarget);
+	TestEqual(TEXT("Changes distance"), State->Experiment.Scenario.DistanceMeters, 19);
+	TestEqual(TEXT("Changes shots per pass"), State->Experiment.Scenario.ShotsPerRun, 25);
+	TestEqual(TEXT("Changes repetitions"), State->Experiment.Scenario.Repetitions, 2);
+	VM->SetIntentionalMisses(true);
 	TestFalse(TEXT("Baseline cannot enable intentional misses"), State->Experiment.Scenario.bIntentionalMisses);
-	HUD->NotifyHitBoxClick(TEXT("ScenarioCompare"));
+	VM->SelectComparisonPreset();
 	TestFalse(TEXT("Comparison preset defaults to normal aim"), State->Experiment.Scenario.bIntentionalMisses);
-	HUD->NotifyHitBoxClick(TEXT("MissOn"));
-	TestTrue(TEXT("HUD explicitly enables intentional misses"), State->Experiment.Scenario.bIntentionalMisses);
-	HUD->NotifyHitBoxClick(TEXT("MissOff"));
-	TestFalse(TEXT("HUD disables intentional misses"), State->Experiment.Scenario.bIntentionalMisses);
-	HUD->NotifyHitBoxClick(TEXT("MissOn"));
-	HUD->NotifyHitBoxClick(TEXT("ScenarioCompare"));
+	VM->SetIntentionalMisses(true);
+	TestTrue(TEXT("Explicitly enables intentional misses"), State->Experiment.Scenario.bIntentionalMisses);
+	VM->SetIntentionalMisses(false);
+	TestFalse(TEXT("Disables intentional misses"), State->Experiment.Scenario.bIntentionalMisses);
+	VM->SetIntentionalMisses(true);
+	VM->SelectComparisonPreset();
 	TestFalse(TEXT("Reselecting the experiment clears intentional misses"), State->Experiment.Scenario.bIntentionalMisses);
-	HUD->NotifyHitBoxClick(TEXT("Lag500"));
-	HUD->NotifyHitBoxClick(TEXT("LagPlus"));
-	TestEqual(TEXT("HUD supports a custom 550ms delay"), State->Experiment.PacketLagMs, 550);
-	HUD->NotifyHitBoxClick(TEXT("LagMinus"));
-	TestEqual(TEXT("HUD supports decrement back to 500ms"), State->Experiment.PacketLagMs, 500);
-	TestEqual(TEXT("HUD operations do not fire the weapon"),
+	VM->SelectLag(500);
+	VM->StepLag(1);
+	TestEqual(TEXT("Supports a custom 550ms delay"), State->Experiment.PacketLagMs, 550);
+	VM->StepLag(-1);
+	TestEqual(TEXT("Supports decrement back to 500ms"), State->Experiment.PacketLagMs, 500);
+	TestEqual(TEXT("UI commands do not fire the weapon"),
 		CastChecked<ACombatCharacter>(PC->GetPawn())->GetWeapon()->Ammo->GetMagazineAmmo(), Ammo);
+	VM->Refresh();
+	TestEqual(TEXT("Viewmodel mirrors the replicated lag"), VM->IsLagSelected(500), true);
 	PC->ToggleExperimentCursor();
-	TestFalse(TEXT("Cursor shortcut returns input to combat"), PC->bShowMouseCursor || PC->IsLookInputIgnored() || PC->IsMoveInputIgnored());
+	TestFalse(TEXT("Cursor shortcut returns input to combat"), PC->IsExperimentControlsOpen() || PC->IsCombatInputBlockedByUI());
 	PC->ToggleExperimentCursor();
 	const uint32 RevisionBeforeClose = State->Experiment.Revision;
 	PC->ToggleExperimentPanel();
-	TestFalse(TEXT("Tab collapses the panel and releases cursor control"),
-		PC->IsExperimentPanelOpen() || PC->bShowMouseCursor || PC->IsLookInputIgnored() || PC->IsMoveInputIgnored());
-	HUD->NotifyHitBoxClick(TEXT("Lag100"));
-	TestEqual(TEXT("Closing hides button interactions immediately"), State->Experiment.Revision, RevisionBeforeClose);
-	Fixture.Advance(0.1f);
+	TestFalse(TEXT("Tab collapses the panel and closes the controls"), PC->IsExperimentPanelOpen() || PC->IsExperimentControlsOpen());
+	VM->SelectLag(100);
+	TestEqual(TEXT("Closing blocks commands immediately"), State->Experiment.Revision, RevisionBeforeClose);
 	PC->ToggleExperimentPanel();
-	Fixture.Advance(0.3f);
-	TestTrue(TEXT("Tab can reverse a closing animation"), PC->IsExperimentPanelOpen());
-	TestFalse(TEXT("Opening for observation does not steal aiming input"), PC->bShowMouseCursor || PC->IsLookInputIgnored());
+	TestTrue(TEXT("Tab reopens the panel"), PC->IsExperimentPanelOpen());
+	TestFalse(TEXT("Opening for observation does not take combat input"), PC->IsExperimentControlsOpen() || PC->IsCombatInputBlockedByUI());
 	TestEqual(TEXT("Panel visibility never changes experiment conditions"), State->Experiment.Revision, RevisionBeforeClose);
 	return true;
 }

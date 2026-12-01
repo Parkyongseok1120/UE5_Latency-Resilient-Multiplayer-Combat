@@ -7,6 +7,8 @@
 #include "CombatPlayerState.generated.h"
 
 class UHealthComponent;
+class ACombatPlayerState;
+DECLARE_MULTICAST_DELEGATE_OneParam(FCombatPlayerStatsChanged, const ACombatPlayerState*);
 
 UCLASS()
 class LATENCY_MULTICOMBAT_API ACombatPlayerState : public APlayerState
@@ -17,15 +19,18 @@ public:
 	ACombatPlayerState();
 
 	// Team
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Stats, BlueprintReadOnly)
 	ETeamSide Team;
 
 	// Score
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Stats, BlueprintReadOnly)
 	int32 KillCount;
 
-	UPROPERTY(Replicated, BlueprintReadOnly)
+	UPROPERTY(ReplicatedUsing = OnRep_Stats, BlueprintReadOnly)
 	int32 DeathCount;
+
+	// 팀·K/D·이름 변경. 서버 쓰기와 클라이언트 OnRep 양쪽에서 발화한다.
+	FCombatPlayerStatsChanged OnStatsChanged;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Health")
 	TObjectPtr<UHealthComponent> Health;
@@ -35,6 +40,7 @@ public:
 		if (HasAuthority())
 		{
 			KillCount++;
+			OnStatsChanged.Broadcast(this);
 			ForceNetUpdate();
 		}
 	}
@@ -43,13 +49,17 @@ public:
 		if (HasAuthority())
 		{
 			Team = NewTeam;
+			OnStatsChanged.Broadcast(this);
 			ForceNetUpdate();
 		}
 	}
 
 protected:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void OnRep_PlayerName() override;
 
 private:
+	UFUNCTION()
+	void OnRep_Stats();
 	void HandleDeath();
 };

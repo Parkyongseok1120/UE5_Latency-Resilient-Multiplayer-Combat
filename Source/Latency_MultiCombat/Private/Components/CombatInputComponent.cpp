@@ -137,8 +137,8 @@ void UCombatInputComponent::JumpEnded()
 }
 void UCombatInputComponent::FireStarted()
 {
-	const APlayerController* PC = GetCharacter() ? Cast<APlayerController>(GetCharacter()->GetController()) : nullptr;
-	if (IsScenarioInputBlocked() || (PC && PC->bShowMouseCursor))
+	const ACombatPlayerController* PC = GetCharacter() ? Cast<ACombatPlayerController>(GetCharacter()->GetController()) : nullptr;
+	if (IsScenarioInputBlocked() || (PC && PC->IsCombatInputBlockedByUI()))
 	{
 		return;
 	}
@@ -165,8 +165,8 @@ void UCombatInputComponent::ReloadStarted()
 void UCombatInputComponent::FireModeStarted()
 {
 	const ACombatCharacter* Character = GetCharacter();
-	const APlayerController* PC = Character ? Cast<APlayerController>(Character->GetController()) : nullptr;
-	if (PC && !PC->bShowMouseCursor && !IsScenarioInputBlocked())
+	const ACombatPlayerController* PC = Character ? Cast<ACombatPlayerController>(Character->GetController()) : nullptr;
+	if (PC && !PC->IsCombatInputBlockedByUI() && !IsScenarioInputBlocked())
 	{
 		if (ACombatWeapon* Weapon = GetWeapon())
 		{
@@ -176,8 +176,8 @@ void UCombatInputComponent::FireModeStarted()
 }
 void UCombatInputComponent::ADSStarted()
 {
-	const APlayerController* PC = GetCharacter() ? Cast<APlayerController>(GetCharacter()->GetController()) : nullptr;
-	if (IsScenarioInputBlocked() || (PC && PC->bShowMouseCursor))
+	const ACombatPlayerController* PC = GetCharacter() ? Cast<ACombatPlayerController>(GetCharacter()->GetController()) : nullptr;
+	if (IsScenarioInputBlocked() || (PC && PC->IsCombatInputBlockedByUI()))
 	{
 		return;
 	}

@@ -2,6 +2,14 @@
 #include "Data/CombatNetworkDataAsset.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/App.h"
+
+namespace
+{
+// Replies are dispatched before the frame's delta reaches the clock, so a reply that waited out a longer
+// frame than this in the socket would be timed with a round trip that is too short.
+constexpr double MaxSampleFrameSeconds = 0.5;
+}
 
 UCombatTimeSyncComponent::UCombatTimeSyncComponent()
 {
@@ -16,7 +24,13 @@ bool UCombatTimeSyncComponent::IsReady() const
 
 double UCombatTimeSyncComponent::GetServerTime() const
 {
-	return GetWorld()->GetTimeSeconds() + (GetOwner()->HasAuthority() ? 0.0 : Offset);
+	return GetOwner()->HasAuthority() ? GetWorld()->GetTimeSeconds() : GetLocalClock() + Offset;
+}
+
+double UCombatTimeSyncComponent::GetLocalClock() const
+{
+	// RealTimeSeconds gets each frame's full delta; TimeSeconds is clamped by AWorldSettings::FixupDeltaSeconds.
+	return GetWorld()->GetRealTimeSeconds();
 }
 
 void UCombatTimeSyncComponent::TickComponent(
@@ -28,7 +42,7 @@ void UCombatTimeSyncComponent::TickComponent(
 	{
 		return;
 	}
-	const double Now = GetWorld()->GetTimeSeconds();
+	const double Now = GetLocalClock();
 	if (Now - LastRequestAt >= FLagCompensationSettings::Get(GetWorld()).ClockSyncInterval)
 	{
 		LastRequestAt = Now;
@@ -48,10 +62,15 @@ void UCombatTimeSyncComponent::ServerRequestTime_Implementation(uint32 RequestId
 
 void UCombatTimeSyncComponent::ClientReceiveTime_Implementation(uint32 RequestId, double SentAt, double ServerTime)
 {
-	const double Now = GetWorld()->GetTimeSeconds();
+	const double Now = GetLocalClock();
 	const double RTT = Now - SentAt;
 	if (RequestId != RequestSequence || SentAt != LastRequestAt || !FMath::IsFinite(ServerTime) || RTT < 0.0 ||
 		RTT > 3.0)
+	{
+		return;
+	}
+	// Keep the current estimate (it runs on real time) and let the next request replace this sample.
+	if (bReady && FApp::GetDeltaTime() > MaxSampleFrameSeconds)
 	{
 		return;
 	}

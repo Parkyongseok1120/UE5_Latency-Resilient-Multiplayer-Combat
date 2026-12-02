@@ -8,7 +8,60 @@
 #include "Data/CombatNetworkDataAsset.h"
 #include "Camera/CameraComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Components/CombatTimeSyncComponent.h"
+#include "GameFramework/WorldSettings.h"
+#include "Misc/App.h"
+#include "Misc/ScopeExit.h"
 #include <limits>
+
+// Stands in for the server's reply: a standalone world drops Server RPCs sent by a non-authority actor.
+struct FCombatTimeSyncTestAccess
+{
+	static uint32 RequestCount(const UCombatTimeSyncComponent* Sync) { return Sync->RequestSequence; }
+	static void Answer(UCombatTimeSyncComponent* Sync, double ServerTime)
+	{
+		Sync->ClientReceiveTime_Implementation(Sync->RequestSequence, Sync->LastRequestAt, ServerTime);
+	}
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTimeSyncHitchTest, "LatencyCombat.Rewind.TimeSyncSurvivesClientHitch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTimeSyncHitchTest::RunTest(const FString& Parameters)
+{
+	FFPSBaselineTestWorld Fixture;
+	UWorld* World = Fixture.World;
+	World->GetWorldSettings()->MaxUndilatedFrameTime = 0.4f;
+	ACombatPlayerController* PC = World->SpawnActor<ACombatPlayerController>();
+	UCombatTimeSyncComponent* Sync = PC->TimeSync;
+	// The owning client's copy of its controller estimates server time instead of owning it.
+	PC->SetAsLocalPlayerController();
+	PC->SetRole(ROLE_AutonomousProxy);
+	Fixture.Advance(0.1f);
+	TestTrue(TEXT("Client requested the server time"), FCombatTimeSyncTestAccess::RequestCount(Sync) > 0);
+	FCombatTimeSyncTestAccess::Answer(Sync, 1000.0);
+	TestTrue(TEXT("Clock is synced"), Sync->IsReady());
+
+	// One 5 s frame, like a first-use shader compile, while the server keeps running.
+	const double ServerBefore = Sync->GetServerTime();
+	const double WorldBefore = World->GetTimeSeconds();
+	++GFrameCounter;
+	World->Tick(LEVELTICK_All, 5.f);
+	TestTrue(TEXT("World time is clamped during the hitch"), World->GetTimeSeconds() - WorldBefore < 0.5);
+	TestEqual(TEXT("Server time estimate advances by the real hitch length"), Sync->GetServerTime() - ServerBefore,
+		5.0, 0.001);
+
+	// The reply to the request sent on the hitch frame comes back with no measurable round trip.
+	const double SavedDelta = FApp::GetDeltaTime();
+	ON_SCOPE_EXIT { FApp::SetDeltaTime(SavedDelta); };
+	FApp::SetDeltaTime(5.0);
+	FCombatTimeSyncTestAccess::Answer(Sync, ServerBefore);
+	TestEqual(TEXT("A reply handled right after a long frame keeps the estimate"),
+		Sync->GetServerTime() - ServerBefore, 5.0, 0.001);
+	FApp::SetDeltaTime(1.0 / 60.0);
+	FCombatTimeSyncTestAccess::Answer(Sync, 2000.0);
+	TestEqual(TEXT("A reply on a normal frame resyncs"), Sync->GetServerTime(), 2000.0, 0.001);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRewindBufferTest, "LatencyCombat.Rewind.HistoryBoundariesAndInterpolation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

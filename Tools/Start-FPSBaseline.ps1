@@ -11,6 +11,8 @@ param(
     [switch]$MovingAimCheck,
     [switch]$FireModeCheck,
     [switch]$DisableLagCompensation,
+    # Freeze the shooter once, right before its first sampled shot (e.g. a first-use shader compile).
+    [ValidateRange(0, 30)][double]$HitchSeconds = 0,
     [ValidateRange(8, 60)][int]$Samples = 24,
     [switch]$CaptureFrames,
     [ValidateRange(640, 3840)][int]$WindowWidth = 960,
@@ -31,6 +33,7 @@ if ($LiveExperimentCheck -and ($Benchmark -or $RewindBenchmark)) { throw 'LiveEx
 if ($CombatFeedbackCheck -and !$Benchmark) { throw 'CombatFeedbackCheck requires Benchmark.' }
 if ($MovingAimCheck -and !$Benchmark) { throw 'MovingAimCheck requires Benchmark.' }
 if ($FireModeCheck -and !$Benchmark) { throw 'FireModeCheck requires Benchmark.' }
+if ($HitchSeconds -gt 0 -and !$Benchmark) { throw 'HitchSeconds requires Benchmark.' }
 if ($RewindBenchmark -and $Samples -gt 24) { throw 'RewindBenchmark supports 8 through 24 samples.' }
 if ($CaptureFrames -and !$Benchmark -and !$RewindBenchmark -and !$LiveExperimentCheck) { throw 'CaptureFrames requires a benchmark.' }
 $mode = if ($ScenarioCheck) { 'scenario' } elseif ($LiveExperimentCheck) { 'live-experiment' } elseif ($RewindBenchmark) { 'rewind' } elseif ($Benchmark) { 'benchmark' } elseif ($SmokeTest) { 'smoke' } else { 'play' }
@@ -71,6 +74,7 @@ try {
     if ($CaptureFrames) { $clientArgs += @('-FPSBenchmarkCapture', '-ForceRes') }
     $shooterArgs = $clientArgs + @(('-abslog="' + $shooterLog + '"'))
     if ($SmokeTest -or $Benchmark -or $RewindBenchmark -or $LiveExperimentCheck) { $shooterArgs += '-FPSBaselineShooter' }
+    if ($HitchSeconds -gt 0) { $shooterArgs += ('-FPSBenchmarkHitch=' + $HitchSeconds.ToString([Globalization.CultureInfo]::InvariantCulture)) }
     $shooter = Start-Process -FilePath $editor -ArgumentList $shooterArgs -WindowStyle $windowStyle -PassThru
     $processes += $shooter
     # First connection receives Red; start Blue after the server accepts Red.

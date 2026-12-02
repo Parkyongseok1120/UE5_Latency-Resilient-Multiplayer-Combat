@@ -67,6 +67,8 @@ void UCombatBenchmarkComponent::BeginPlay()
 		}
 		FParse::Value(FCommandLine::Get(), TEXT("FPSBenchmarkSamples="), DesiredSamples);
 		DesiredSamples = FMath::Clamp(DesiredSamples, 8, 60);
+		FParse::Value(FCommandLine::Get(), TEXT("FPSBenchmarkHitch="), HitchSeconds);
+		HitchSeconds = FMath::IsFinite(HitchSeconds) ? FMath::Clamp(HitchSeconds, 0.f, 30.f) : 0.f;
 		StartedAt = FPlatformTime::Seconds();
 		SetComponentTickEnabled(true);
 	}
@@ -408,6 +410,14 @@ void UCombatBenchmarkComponent::TickComponent(
 		FMath::Abs(Peer->GetActorLocation().Y) < 5.f && Peer->GetVelocity().SizeSquared2D() < 25.f &&
 		Character->GetWeapon()->Fire->CanFire())
 	{
+		if (HitchSeconds > 0.f && !bHitchInjected)
+		{
+			// Same shape as a first-use shader compile: one long frame, then the shot on the next frame.
+			bHitchInjected = true;
+			UE_LOG(LogTemp, Display, TEXT("[FPSBaselineBenchmark] HITCH Seconds=%.2f"), HitchSeconds);
+			FPlatformProcess::Sleep(HitchSeconds);
+			return;
+		}
 		Character->GetWeapon()->Fire->FireWeapon();
 	}
 #endif
@@ -810,6 +820,7 @@ void UCombatBenchmarkComponent::BindCharacter(ACombatCharacter* Character)
 		Previous->OnShotSubmitted.RemoveAll(this);
 		Previous->OnShotFeedback.RemoveAll(this);
 		Previous->OnHitConfirmed.RemoveAll(this);
+		Previous->OnShotResult.RemoveAll(this);
 	}
 	BoundCharacter = Character;
 	BoundFire = Fire;
@@ -818,6 +829,7 @@ void UCombatBenchmarkComponent::BindCharacter(ACombatCharacter* Character)
 		Fire->OnShotSubmitted.AddUObject(this, &UCombatBenchmarkComponent::Submitted);
 		Fire->OnShotFeedback.AddUObject(this, &UCombatBenchmarkComponent::Feedback);
 		Fire->OnHitConfirmed.AddUObject(this, &UCombatBenchmarkComponent::Confirmed);
+		Fire->OnShotResult.AddUObject(this, &UCombatBenchmarkComponent::Result);
 	}
 }
 void UCombatBenchmarkComponent::Submitted(uint32 ShotId)
@@ -864,6 +876,16 @@ void UCombatBenchmarkComponent::Confirmed(uint32 ShotId)
 	if (bPending)
 	{
 		Sample.Confirm(ShotId, FPlatformTime::Seconds());
+	}
+}
+void UCombatBenchmarkComponent::Result(const FCombatShotResponse& Response)
+{
+	// A rejected sample never gets feedback; report the server's reason instead of a timeout.
+	if (bPending && !bFinished && Response.ShotId == Sample.ShotId && Response.Rejection != EShotRejection::None)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[FPSBaselineBenchmark] REJECT Shot=%u Reason=%s ShotAgeMs=%.1f"),
+			Response.ShotId, *UEnum::GetValueAsString(Response.Rejection), Response.ShotAgeSeconds * 1000.f);
+		Finish(false, TEXT("shot rejected"));
 	}
 }
 void UCombatBenchmarkComponent::Finish(bool bSuccess, const TCHAR* Reason)

@@ -8,6 +8,7 @@ class ACombatCharacter;
 class ACombatPlayerState;
 class ACombatPlayerController;
 class UWeaponFireComponent;
+struct FCombatShotResponse;
 
 // Development-only opt-in behavior. No replicated test state or test damage RPCs.
 UCLASS()
@@ -29,6 +30,7 @@ private:
 	void Submitted(uint32 ShotId);
 	void Feedback(uint32 ShotId, bool bDamagedPlayer);
 	void Confirmed(uint32 ShotId);
+	void Result(const FCombatShotResponse& Response);
 	void Finish(bool bSuccess, const TCHAR* Reason);
 	void CheckPresentation(ACombatCharacter* Character, ACombatCharacter* Peer);
 	void CheckAimIK(ACombatCharacter* Character, ACombatCharacter* Peer);
@@ -94,6 +96,9 @@ private:
 	int32 ReloadMagazineBefore = 0;
 	int32 SampleCount = 0;
 	int32 DesiredSamples = 24;
+	// -FPSBenchmarkHitch=<seconds>: freeze the game thread once, right before the first sampled shot.
+	float HitchSeconds = 0.f;
+	bool bHitchInjected = false;
 	int32 HitCount = 0;
 	int32 LastKills = 0;
 	int32 LastDeaths = 0;

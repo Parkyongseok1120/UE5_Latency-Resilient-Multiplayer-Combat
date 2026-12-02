@@ -17,6 +17,12 @@
 #include "Kismet/GameplayStatics.h"
 #include "UObject/ConstructorHelpers.h"
 
+// Weapon montages are authored for one skeleton. A character on another rig keeps its locomotion instead.
+static bool CanPlayOn(const UAnimInstance* Anim, const UAnimMontage* Montage)
+{
+	return Anim && Montage && Anim->CurrentSkeleton == Montage->GetSkeleton();
+}
+
 UWeaponPresentationComponent::UWeaponPresentationComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -65,6 +71,7 @@ void UWeaponPresentationComponent::ApplyAssets()
 		Weapon->ThirdPersonMesh->SetSkeletalMesh(LoadedSkeletal);
 		Weapon->FirstPersonMesh->SetRelativeScale3D(FVector::OneVector);
 		Weapon->ThirdPersonMesh->SetRelativeScale3D(FVector::OneVector);
+		ThirdPersonStaticScale = FVector::OneVector;
 		Weapon->FirstPersonMesh->SetRelativeLocation(
 			FCombatRules::SanitizeVector(Data->FirstPersonLocationOffset, FVector(38.f, 16.f, -18.f)));
 		Weapon->FirstPersonMesh->SetRelativeRotation(
@@ -88,6 +95,7 @@ void UWeaponPresentationComponent::ApplyAssets()
 		const FVector FallbackScale = bCustomStatic ? FVector::OneVector : FVector(0.45f, 0.08f, 0.08f);
 		Weapon->WeaponMesh->SetRelativeScale3D(FallbackScale);
 		Weapon->ThirdPersonStaticMesh->SetRelativeScale3D(FallbackScale);
+		ThirdPersonStaticScale = FallbackScale;
 		const FVector FirstPersonLoc = bCustomStatic && Data
 			? FCombatRules::SanitizeVector(Data->FirstPersonLocationOffset, FVector(35.f, 14.f, -12.f))
 			: FVector(35.f, 14.f, -12.f);
@@ -193,6 +201,14 @@ void UWeaponPresentationComponent::AttachToCharacter()
 		Weapon->ThirdPersonMesh->SetRelativeRotation(RotOffset);
 		Weapon->ThirdPersonStaticMesh->SetRelativeLocation(LocOffset);
 		Weapon->ThirdPersonStaticMesh->SetRelativeRotation(RotOffset);
+		// The body may be scaled to fill the capsule (UCharacterDataAsset::MeshScale). Undo that on the held
+		// weapon so every character carries the same rifle size.
+		const FVector BodyScale = BodyMesh->GetRelativeScale3D();
+		const FVector Compensation = BodyScale.GetAbsMin() > KINDA_SMALL_NUMBER
+			? FVector(1.0 / BodyScale.X, 1.0 / BodyScale.Y, 1.0 / BodyScale.Z)
+			: FVector::OneVector;
+		Weapon->ThirdPersonMesh->SetRelativeScale3D(Compensation);
+		Weapon->ThirdPersonStaticMesh->SetRelativeScale3D(ThirdPersonStaticScale * Compensation);
 	}
 	else
 	{
@@ -204,6 +220,8 @@ void UWeaponPresentationComponent::AttachToCharacter()
 		Weapon->ThirdPersonMesh->SetRelativeRotation(FRotator::ZeroRotator);
 		Weapon->ThirdPersonStaticMesh->SetRelativeLocation(FVector(28.f, 18.f, 20.f));
 		Weapon->ThirdPersonStaticMesh->SetRelativeRotation(FRotator::ZeroRotator);
+		Weapon->ThirdPersonMesh->SetRelativeScale3D(FVector::OneVector);
+		Weapon->ThirdPersonStaticMesh->SetRelativeScale3D(ThirdPersonStaticScale);
 	}
 }
 
@@ -222,7 +240,7 @@ void UWeaponPresentationComponent::HandleCombatStateChanged(ECombatState NewStat
 		bReloadPresentation = true;
 		ReloadVisualStartedAt = GetWorld()->GetTimeSeconds();
 		ReloadVisualDuration = FMath::Max(0.1f, Weapon->GetStats().ReloadTime);
-		if (Anim && CharacterReloadMontage)
+		if (CanPlayOn(Anim, CharacterReloadMontage))
 		{
 			Anim->Montage_Play(CharacterReloadMontage, CharacterReloadMontage->GetPlayLength() / ReloadVisualDuration);
 		}
@@ -294,7 +312,7 @@ void UWeaponPresentationComponent::PlayShot(const FVector& Start, const FVector&
 	{
 		return;
 	}
-	if (UAnimInstance* Anim = Character->GetMesh()->GetAnimInstance(); Anim && CharacterFireMontage)
+	if (UAnimInstance* Anim = Character->GetMesh()->GetAnimInstance(); CanPlayOn(Anim, CharacterFireMontage))
 	{
 		Anim->Montage_Play(CharacterFireMontage);
 	}

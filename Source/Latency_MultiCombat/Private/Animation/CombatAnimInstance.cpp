@@ -73,6 +73,7 @@ struct FCombatAnimInstanceProxy : public FAnimInstanceProxy
 		AimBones = Instance->AimBones;
 		RightHandBone = Instance->RightHandBone;
 		LeftHandBone = Instance->LeftHandBone;
+		MaxStretch = FMath::IsFinite(Instance->LeftArmMaxStretch) ? FMath::Clamp(Instance->LeftArmMaxStretch, 1.f, 1.25f) : 1.f;
 		AimCorrection = FQuat::Identity;
 		if (Character && Mesh)
 		{
@@ -93,6 +94,24 @@ struct FCombatAnimInstanceProxy : public FAnimInstanceProxy
 			? FMath::FInterpTo(IKAlpha, TargetAlpha, DeltaSeconds, FMath::Max(0.f, Instance->IKInterpolationSpeed))
 			: 0.f;
 		Instance->AimPitch = SmoothedPitch;
+		if (Character)
+		{
+			const FVector Velocity = Character->GetVelocity();
+			const FVector Local = Character->GetActorRotation().UnrotateVector(FVector(Velocity.X, Velocity.Y, 0.f));
+			// In the mesh's own units, so locomotion samples authored on the unscaled skeleton still match
+			// the feet when the character data scales the body.
+			const double MeshScale = Mesh ? Mesh->GetComponentScale().X : 1.0;
+			const float Speed = static_cast<float>(Local.Size2D() / FMath::Max(MeshScale, UE_KINDA_SMALL_NUMBER));
+			Instance->LocomotionSpeed = FMath::IsFinite(Speed) ? Speed : 0.f;
+			// Keep the last heading while stopping so the blend does not snap through the forward samples.
+			if (Instance->LocomotionSpeed > 1.f)
+			{
+				Instance->MoveDirection = FMath::RadiansToDegrees(FMath::Atan2(Local.Y, Local.X));
+			}
+			const float Reference = Instance->LocomotionReferenceSpeed;
+			Instance->LocomotionPlayRate =
+				Reference > 1.f && Instance->LocomotionSpeed > Reference ? Instance->LocomotionSpeed / Reference : 1.f;
+		}
 		Instance->LeftHandIKAlpha = IKAlpha;
 		Instance->LeftHandTargetInRightHandSpace = bHasGrip ? GripInRightHand : FTransform::Identity;
 	}
@@ -140,7 +159,8 @@ struct FCombatAnimInstanceProxy : public FAnimInstanceProxy
 			FTransform Lower = Pose.GetComponentSpaceTransform(Elbow);
 			FTransform End = Pose.GetComponentSpaceTransform(Hand);
 			const FVector Pole = Upper.GetLocation() + AimCorrection.RotateVector(ElbowHint);
-			AnimationCore::SolveTwoBoneIK(Upper, Lower, End, Pole, Target.GetLocation(), false, 1.0, 1.0);
+			AnimationCore::SolveTwoBoneIK(
+				Upper, Lower, End, Pole, Target.GetLocation(), MaxStretch > 1.f, 1.0, MaxStretch);
 			End.SetRotation(Target.GetRotation());
 			const FBoneTransform Changes[] = {
 				FBoneTransform(Shoulder, Upper), FBoneTransform(Elbow, Lower), FBoneTransform(Hand, End)};
@@ -158,6 +178,7 @@ struct FCombatAnimInstanceProxy : public FAnimInstanceProxy
 	FTransform GripInRightHand = FTransform::Identity;
 	float SmoothedPitch = 0.f;
 	float IKAlpha = 0.f;
+	float MaxStretch = 1.f;
 };
 
 UCombatAnimInstance::UCombatAnimInstance()

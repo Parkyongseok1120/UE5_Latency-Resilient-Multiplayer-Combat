@@ -11,5 +11,6 @@ public class Latency_MultiCombatEditorTarget : TargetRules
 		DefaultBuildSettings = BuildSettingsVersion.V7;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_8;
 		ExtraModuleNames.Add("Latency_MultiCombat");
+		ExtraModuleNames.Add("Latency_MultiCombatEditor");
 	}
 }

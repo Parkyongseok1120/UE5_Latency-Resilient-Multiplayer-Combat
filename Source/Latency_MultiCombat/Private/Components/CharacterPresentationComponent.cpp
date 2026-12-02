@@ -13,6 +13,8 @@
 #include "Engine/SkeletalMesh.h"
 #include "Data/CombatRules.h"
 #include "Data/UCharacterDataAsset.h"
+#include "Character/TrueSyncCharacterLookAsset.h"
+#include "Character/TrueSyncCharacterShadingComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -44,7 +46,7 @@ void UCharacterPresentationComponent::BeginPlay()
 	BodyMaterials.Reset();
 	if (GetNetMode() != NM_DedicatedServer)
 	{
-		if (bUsesSkeletalBody)
+		if (bUsesSkeletalBody && !ConfiguredColorParameter.IsNone())
 		{
 			const int32 SlotCount = Character->GetMesh()->GetNumMaterials();
 			for (int32 SlotIndex = 0; SlotIndex < SlotCount; ++SlotIndex)
@@ -106,10 +108,7 @@ void UCharacterPresentationComponent::ApplyAssets()
 	Character->BodyProxy->SetHiddenInGame(false);
 
 	const UCharacterDataAsset* Data = Character->CharacterData.Get();
-	if (Data && !Data->TeamColorParameterName.IsNone())
-	{
-		ConfiguredColorParameter = Data->TeamColorParameterName;
-	}
+	ConfiguredColorParameter = Data ? Data->TeamColorParameterName : FName(TEXT("Paint Tint"));
 
 	bUsesSkeletalBody = false;
 	if (Data && !Data->CharacterSkelMesh.IsNull())
@@ -122,6 +121,8 @@ void UCharacterPresentationComponent::ApplyAssets()
 				FCombatRules::SanitizeVector(Data->MeshLocationOffset, FVector(0.f, 0.f, -90.f)));
 			CharacterMesh->SetRelativeRotation(
 				FCombatRules::SanitizeRotator(Data->MeshRotationOffset, FRotator(0.f, -90.f, 0.f)));
+			const float Scale = FMath::IsFinite(Data->MeshScale) ? FMath::Clamp(Data->MeshScale, 0.5f, 2.f) : 1.f;
+			CharacterMesh->SetRelativeScale3D(FVector(Scale));
 			// Network smoothing restores these cached offsets on simulated proxies.
 			Character->CacheInitialMeshOffset(
 				CharacterMesh->GetRelativeLocation(), CharacterMesh->GetRelativeRotation());
@@ -140,7 +141,21 @@ void UCharacterPresentationComponent::ApplyAssets()
 	if (!bUsesSkeletalBody)
 	{
 		CharacterMesh->SetSkeletalMesh(nullptr);
+		CharacterMesh->SetRelativeScale3D(FVector::OneVector);
 		CharacterMesh->SetVisibility(false);
+	}
+	if (Data && !Data->LookAsset.IsNull() && Character->Shading)
+	{
+		// The look needs the final mesh for its head bone, so apply it again after the mesh swap.
+		UTrueSyncCharacterLookAsset* Look = Data->LookAsset.LoadSynchronous();
+		if (Character->Shading->GetLookAsset() != Look)
+		{
+			Character->Shading->SetLookAsset(Look);
+		}
+		else
+		{
+			Character->Shading->RefreshLook();
+		}
 	}
 	USkeletalMeshComponent* Arms = Character->FirstPersonArms;
 	const bool bCompatibleArms = CharacterMesh->GetSkeletalMeshAsset() && FirstPersonArmMesh &&

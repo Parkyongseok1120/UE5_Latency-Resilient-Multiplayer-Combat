@@ -1,6 +1,6 @@
 param(
     [ValidateRange(0, 1000)][int]$LatencyMs = 0,
-    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.7',
+    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.8',
     [ValidateRange(1024, 65535)][int]$Port = 18777,
     [switch]$SmokeTest,
     [switch]$Benchmark,

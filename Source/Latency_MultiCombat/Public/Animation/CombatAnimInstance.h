@@ -61,6 +61,28 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Combat|LeftHandIK", meta = (ClampMin = "0"))
 	float IKInterpolationSpeed = 16.f;
 
+	// How far the support arm may lengthen when the grip is just out of reach, as a scale of its length.
+	// 1 keeps the arm rigid. Raise it slightly for characters smaller than the rifle was authored for.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Combat|LeftHandIK", meta = (ClampMin = "1", ClampMax = "1.25"))
+	float LeftArmMaxStretch = 1.f;
+
+	// Fastest speed the locomotion samples are authored for. Faster movement speeds the cycle up
+	// instead of sliding the feet. Zero leaves LocomotionPlayRate at 1.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Combat|Locomotion", meta = (ClampMin = "0", Units = "CentimetersPerSecond"))
+	float LocomotionReferenceSpeed = 0.f;
+
+	// Horizontal speed in the mesh's own units (world speed divided by the body scale).
+	// Not named GroundSpeed: ABP_CombatRifle already declares a Blueprint variable with that name.
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Combat|Locomotion")
+	float LocomotionSpeed = 0.f;
+
+	// Movement direction relative to the actor's facing: 0 forward, 90 right, -90 left, 180 back.
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Combat|Locomotion")
+	float MoveDirection = 0.f;
+
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Combat|Locomotion")
+	float LocomotionPlayRate = 1.f;
+
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "Combat|Aim")
 	float AimPitch = 0.f;
 

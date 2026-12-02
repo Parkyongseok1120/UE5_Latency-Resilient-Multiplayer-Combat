@@ -7,6 +7,7 @@
 #include "UCharacterDataAsset.generated.h"
 
 class UAnimInstance;
+class UTrueSyncCharacterLookAsset;
 class USkeletalMesh;
 class UWeaponDataAsset;
 
@@ -39,9 +40,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|Visual")
 	FRotator MeshRotationOffset = FRotator(0.f, -90.f, 0.f);
 
-	// Material vector parameter used for team coloring on skeletal/static body materials
+	// Uniform body scale. The capsule is the hitbox and the camera height is shared, so characters authored
+	// at another height are scaled to fill the capsule. Held weapons keep their own size.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|Visual", meta = (ClampMin = "0.5", ClampMax = "2"))
+	float MeshScale = 1.f;
+
+	// Material vector parameter used for team coloring on skeletal/static body materials.
+	// None keeps the skeletal mesh's authored materials untouched (toon characters).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|Visual")
 	FName TeamColorParameterName = TEXT("Paint Tint");
+
+	// Toon look (outline, stencil, face axes) applied to the third-person mesh. None keeps the component's own setting.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|Visual")
+	TSoftObjectPtr<UTrueSyncCharacterLookAsset> LookAsset;
 
 	// Socket on the third-person character mesh where equipped weapons attach
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|Visual")

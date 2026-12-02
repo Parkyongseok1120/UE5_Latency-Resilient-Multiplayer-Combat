@@ -23,9 +23,12 @@
 
 ACombatCharacter::ACombatCharacter()
 {
+	// Players use Aemeath. The mannequin data stays as the fallback and as the automation test fixture.
+	static ConstructorHelpers::FObjectFinderOptional<UCharacterDataAsset> AemeathCharacterData(
+		TEXT("/Game/Data/DA_Character_Aemeath.DA_Character_Aemeath"), LOAD_NoWarn | LOAD_Quiet);
 	static ConstructorHelpers::FObjectFinderOptional<UCharacterDataAsset> DefaultCharacterData(
 		TEXT("/Game/Data/DA_DefaultCharacter.DA_DefaultCharacter"), LOAD_NoWarn | LOAD_Quiet);
-	CharacterData = DefaultCharacterData.Get();
+	CharacterData = AemeathCharacterData.Get() ? AemeathCharacterData.Get() : DefaultCharacterData.Get();
 	bReplicates = true;
 	SetReplicateMovement(true);
 	bUseControllerRotationYaw = true;

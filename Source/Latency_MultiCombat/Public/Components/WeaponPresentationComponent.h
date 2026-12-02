@@ -56,5 +56,7 @@ private:
 	FRotator FirstPersonRestRotation = FRotator::ZeroRotator;
 	float RecoilWeight = 0.f;
 	float LastHitConfirmationTime = -1000.f;
+	// Authored scale of the third-person static fallback mesh, before compensating for the body scale.
+	FVector ThirdPersonStaticScale = FVector::OneVector;
 	bool bUsesSkeletalWeapon = false;
 };

@@ -572,7 +572,7 @@ void UCombatBenchmarkComponent::CheckCombatFeedback(ACombatCharacter* Character,
 		{
 			bCapturedRagdoll = true;
 			UE_LOG(LogTemp, Display, TEXT("[CombatFeedbackCheck] Observer RAGDOLL Physics=%d VictimOnlyFlash=%.2f"),
-				Peer->GetMesh()->IsSimulatingPhysics(TEXT("pelvis")), Feedback->GetHitFlash());
+				Peer->GetMesh()->IsAnySimulatingPhysics(), Feedback->GetHitFlash());
 			FScreenshotRequest::RequestScreenshot(Directory / TEXT("RemoteRagdoll.png"), false, false);
 		}
 	}

@@ -1,0 +1,23 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.2.0",
+	"FriendlyName": "TrueSync Shading",
+	"Description": "Stylized character shading support: look profiles and volumes, character light parameters for materials, and debug views.",
+	"Category": "Rendering",
+	"CanContainContent": true,
+	"EnabledByDefault": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "TrueSyncShading",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
+		{
+			"Name": "TrueSyncShadingEditor",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

@@ -9,7 +9,7 @@ public class Latency_MultiCombat : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 	
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "TrueSyncShading" });
 		PrivateDependencyModuleNames.AddRange(new string[] { "RHI", "AnimationCore", "SlateCore", "Slate", "EngineCameras",
 			"UMG", "CommonUI", "CommonInput", "ModelViewViewModel", "FieldNotification", "DeveloperSettings" });
 		if (Target.bBuildEditor)

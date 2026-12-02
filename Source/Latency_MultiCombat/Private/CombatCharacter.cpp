@@ -19,6 +19,7 @@
 #include "Net/UnrealNetwork.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Data/UCharacterDataAsset.h"
+#include "Character/TrueSyncCharacterShadingComponent.h"
 
 ACombatCharacter::ACombatCharacter()
 {
@@ -46,9 +47,12 @@ ACombatCharacter::ACombatCharacter()
 	FirstPersonArms->SetCastShadow(false);
 	FirstPersonArms->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::FirstPerson);
 	FirstPersonArms->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	FirstPersonArms->ComponentTags.Add(UTrueSyncCharacterShadingComponent::IgnoreComponentTag);
 	BodyProxy = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BodyProxy"));
 	BodyProxy->SetupAttachment(GetCapsuleComponent());
+	BodyProxy->ComponentTags.Add(UTrueSyncCharacterShadingComponent::IgnoreComponentTag);
 	Presentation = CreateDefaultSubobject<UCharacterPresentationComponent>(TEXT("Presentation"));
+	Shading = CreateDefaultSubobject<UTrueSyncCharacterShadingComponent>(TEXT("Shading"));
 	CombatInput = CreateDefaultSubobject<UCombatInputComponent>(TEXT("CombatInput"));
 	RewindHistory = CreateDefaultSubobject<URewindHistoryComponent>(TEXT("RewindHistory"));
 	WeaponClass = ACombatWeapon::StaticClass();

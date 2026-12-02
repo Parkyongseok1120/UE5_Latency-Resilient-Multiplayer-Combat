@@ -1,0 +1,66 @@
+#define NEEDS_SCENE_TEXTURES 1
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/ScreenPass.ush"
+#include "/Engine/Private/SceneTexturesCommon.ush"
+#include "/Engine/Private/SceneTextureParameters.ush"
+#include "/Plugin/TrueSyncShading/Public/TrueSyncToonCommon.ush"
+
+// r.TrueSyncShading.DebugView 1: 스텐실 존 시각화.
+// 존 목록과 색은 C++(TrueSyncDebugViewPass.cpp)에서 채운다. 이 파일은 특정 존을 알지 못한다.
+
+SCREEN_PASS_TEXTURE_VIEWPORT(InputViewport)
+
+Texture2D InputSceneColorTexture;
+SamplerState InputSceneColorSampler;
+
+// xyz: 표시 색, w: 스텐실 값.
+float4 ZoneColorAndValue[TS_MAX_STENCIL_ZONES];
+uint NumZones;
+
+uint ReadCustomStencil(uint2 PixelPos)
+{
+#if SCENE_TEXTURES_DISABLED
+	return 0u;
+#else
+	return CalcSceneCustomStencil(PixelPos);
+#endif
+}
+
+void StencilZonesPS(
+	noperspective float4 UVAndScreenPos : TEXCOORD0,
+	in FStereoPSInput StereoInput,
+	float4 SvPosition : SV_POSITION,
+	out float4 OutColor : SV_Target0)
+{
+	const float2 UV = clamp(
+		UVAndScreenPos.xy,
+		InputViewport_UVViewportBilinearMin,
+		InputViewport_UVViewportBilinearMax);
+	const float4 SceneSample = Texture2DSampleLevel(InputSceneColorTexture, InputSceneColorSampler, UV, 0);
+
+	// 스텐실은 버퍼 픽셀 좌표로 읽는다. UVAndScreenPos.zw는 클립 공간 좌표라서 쓸 수 없다.
+	const uint Stencil = ReadCustomStencil(uint2(SvPosition.xy));
+
+	// 씬의 밝기에 존 색을 곱한다. 이렇게 하면 노출과 톤매핑을 거친 뒤에도 형태가 그대로 읽힌다.
+	const float Luma = max(TS_Luma(SceneSample.rgb), 0.05f);
+
+	// 존이 없는 픽셀은 어두운 회색조로 눌러 존이 도드라지게 한다.
+	float3 Result = Luma.xxx * 0.35f;
+
+	if (Stencil != 0u)
+	{
+		// 목록에 없는 스텐실 값은 자홍색. 다른 시스템과 값이 겹치는지 찾을 때 쓴다.
+		float3 ZoneColor = float3(1.0f, 0.0f, 1.0f);
+		for (uint Index = 0u; Index < TS_MAX_STENCIL_ZONES; ++Index)
+		{
+			if (Index < NumZones && Stencil == uint(ZoneColorAndValue[Index].w + 0.5f))
+			{
+				ZoneColor = ZoneColorAndValue[Index].xyz;
+			}
+		}
+		Result = Luma * ZoneColor * 1.5f;
+	}
+
+	OutColor = float4(Result, SceneSample.a);
+}

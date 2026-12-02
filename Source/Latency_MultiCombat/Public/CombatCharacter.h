@@ -13,6 +13,7 @@ class USkeletalMeshComponent;
 class UCharacterPresentationComponent;
 class ACombatWeapon;
 class URewindHistoryComponent;
+class UTrueSyncCharacterShadingComponent;
 
 // Engine-facing pawn: locomotion, input forwarding, possession and damage/death orchestration.
 UCLASS()
@@ -33,6 +34,9 @@ public:
 	TObjectPtr<UStaticMeshComponent> BodyProxy;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
 	TObjectPtr<UCharacterPresentationComponent> Presentation;
+	// Applies the toon look (outline, stencil, face axes) to the third-person mesh. Does nothing until a LookAsset is set.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
+	TObjectPtr<UTrueSyncCharacterShadingComponent> Shading;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Input")
 	TObjectPtr<UCombatInputComponent> CombatInput;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Network")

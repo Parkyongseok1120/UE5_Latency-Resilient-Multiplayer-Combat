@@ -1,0 +1,93 @@
+#ifndef TRUESYNC_TOON_COMMON_USH
+#define TRUESYNC_TOON_COMMON_USH
+
+// 머티리얼 Custom 노드와 플러그인 셰이더가 함께 쓰는 수학 헬퍼.
+// 같은 함수를 파일마다 따로 두지 않도록, 공용 헬퍼는 이 파일에만 정의한다.
+//
+// Custom 노드에서 쓰는 법:
+//   #include "/Plugin/TrueSyncShading/Public/TrueSyncToonCommon.ush"
+
+float3 TS_SafeNormalize(float3 V, float3 Fallback)
+{
+	const float LengthSquared = dot(V, V);
+	return LengthSquared > 1e-6f ? V * rsqrt(LengthSquared) : Fallback;
+}
+
+// 선형 Rec.709 휘도.
+float TS_Luma(float3 Color)
+{
+	return dot(Color, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+// Threshold를 중심으로 폭이 Softness인 부드러운 계단. 0 = 그림자 쪽, 1 = 밝은 쪽.
+float TS_SoftBand(float Value, float Threshold, float Softness)
+{
+	const float HalfSoftness = max(Softness * 0.5f, 1e-4f);
+	return smoothstep(Threshold - HalfSoftness, Threshold + HalfSoftness, Value);
+}
+
+// 프레넬 림에 "라이트를 받는 쪽" 마스크를 곱한 값.
+//   LightDirWS          표면에서 광원을 향하는 벡터 (MPC의 TS_CharacterLightDirection)
+//   LightStart/LightEnd 랩을 적용한 N·L에서 림이 시작하고 다 켜지는 지점
+//   DirectionalStrength 0 = 실루엣 전체, 1 = 라이트 쪽만
+float TS_DirectionalRimMask(
+	float3 NormalWS,
+	float3 ViewDirWS,
+	float3 LightDirWS,
+	float RimPower,
+	float LightStart,
+	float LightEnd,
+	float LightWrap,
+	float DirectionalStrength)
+{
+	const float3 N = TS_SafeNormalize(NormalWS, float3(0.0f, 0.0f, 1.0f));
+	const float3 V = TS_SafeNormalize(ViewDirWS, float3(0.0f, 0.0f, 1.0f));
+	const float3 L = TS_SafeNormalize(LightDirWS, float3(0.0f, 0.0f, 1.0f));
+
+	const float Rim = pow(1.0f - saturate(dot(N, V)), max(RimPower, 0.1f));
+	const float Wrap = max(LightWrap, 0.0f);
+	const float WrappedNdotL = saturate((dot(N, L) + Wrap) / (1.0f + Wrap));
+	const float LightMask = smoothstep(LightStart, max(LightEnd, LightStart + 1e-4f), WrappedNdotL);
+	return Rim * lerp(1.0f, LightMask, saturate(DirectionalStrength));
+}
+
+// 얼굴 SDF 그림자. 반환값 1 = 빛을 받는 쪽, 0 = 그림자.
+//
+// 얼굴은 노멀로 명암을 계산하면 코와 볼에 지저분한 그림자가 생긴다. 그래서 "라이트가 얼굴 정면에서
+// 얼마나 돌아가면 이 픽셀이 그림자에 들어가는가"를 그려 둔 텍스처(SDF)를 임계값으로 쓴다.
+//
+//   SdfSample          얼굴 UV로 읽은 SDF 값
+//   SdfSampleMirrored  U를 뒤집은 UV(1 - U, V)로 읽은 SDF 값
+//   HeadForwardWS      머리 정면 (Custom Primitive Data 0~2, TrueSyncCharacterPrimitiveData.h)
+//   HeadRightWS        머리 오른쪽 (Custom Primitive Data 4~6)
+//   LightDirWS         표면에서 광원을 향하는 벡터 (MPC의 TS_CharacterLightDirection)
+//   Softness           경계의 폭. 0.02~0.1 정도
+//
+// 그림자가 반대쪽 뺨에 생기면 두 샘플 입력을 서로 바꿔 꽂는다 (텍스처가 어느 쪽 기준으로 그려졌는지에 따라 다르다).
+float TS_FaceSdfLightMask(
+	float SdfSample,
+	float SdfSampleMirrored,
+	float3 HeadForwardWS,
+	float3 HeadRightWS,
+	float3 LightDirWS,
+	float Softness)
+{
+	const float3 Forward = TS_SafeNormalize(HeadForwardWS, float3(1.0f, 0.0f, 0.0f));
+	const float3 Right = TS_SafeNormalize(HeadRightWS, float3(0.0f, 1.0f, 0.0f));
+	const float3 Up = TS_SafeNormalize(cross(Forward, Right), float3(0.0f, 0.0f, 1.0f));
+
+	// 라이트를 머리의 수평면에 내린다. 고개를 숙이거나 기울여도 그림자가 얼굴 기준으로 움직인다.
+	const float3 FlatLight = TS_SafeNormalize(LightDirWS - Up * dot(LightDirWS, Up), Forward);
+
+	const float ForwardDotLight = dot(Forward, FlatLight);
+	const float RightDotLight = dot(Right, FlatLight);
+
+	// 라이트가 오른쪽에 있을 때와 왼쪽에 있을 때 서로 거울상인 그림자를 쓴다.
+	const float Sdf = RightDotLight >= 0.0f ? SdfSample : SdfSampleMirrored;
+
+	// 정면에서 0, 옆에서 0.5, 뒤에서 1. SDF 값이 이보다 크면 빛을 받는다.
+	const float Threshold = 0.5f - 0.5f * ForwardDotLight;
+	return TS_SoftBand(Sdf, Threshold, Softness);
+}
+
+#endif

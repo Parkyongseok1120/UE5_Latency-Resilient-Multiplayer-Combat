@@ -14,7 +14,7 @@ class LATENCY_MULTICOMBAT_API UCombatViewModelResolver : public UMVVMViewModelCo
 public:
 	virtual UObject* CreateInstance(
 		const UClass* ExpectedType, const UUserWidget* UserWidget, const UMVVMView* View) const override;
-	virtual void DestroyInstance(const UObject* ViewModel, const UMVVMView* View) const override {}
+	virtual void DestroyInstance(UObject* ViewModel, const UMVVMView* View) const override {}
 #if WITH_EDITOR
 	virtual bool DoesSupportViewModelClass(const UClass* Class) const override;
 #endif

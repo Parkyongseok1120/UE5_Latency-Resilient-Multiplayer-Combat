@@ -493,10 +493,274 @@ namespace CombatAemeathSetup
 	}
 
 	// 래그돌 바디를 만들 Biped 본. 마네킹 PA처럼 몸통·머리·팔다리만 둔다.
-	const TCHAR* const PhysicsBodyBones[] = {TEXT("Bip001Pelvis"), TEXT("Bip001Spine"), TEXT("Bip001Spine1"),
-		TEXT("Bip001Spine2"), TEXT("Bip001Neck"), TEXT("Bip001Head"), TEXT("Bip001LUpperArm"), TEXT("Bip001LForearm"),
-		TEXT("Bip001LHand"), TEXT("Bip001RUpperArm"), TEXT("Bip001RForearm"), TEXT("Bip001RHand"), TEXT("Bip001LThigh"),
-		TEXT("Bip001LCalf"), TEXT("Bip001LFoot"), TEXT("Bip001RThigh"), TEXT("Bip001RCalf"), TEXT("Bip001RFoot")};
+	// Along은 관절의 비틀림 축이 향할 다음 본이다. 없으면 Biped 자식 본들의 평균 방향을 쓴다.
+	// 나머지는 애니메이션 범위가 좁더라도 쓰러질 때 허용할 최소 반각(도)이다.
+	// 팔꿈치와 무릎은 보조 스윙을 작게 둬 경첩처럼 한 방향으로만 굽게 한다.
+	struct FRagdollBone
+	{
+		const TCHAR* Bone;
+		const TCHAR* Along;
+		float Swing;
+		float MinorSwing;
+		float Twist;
+	};
+	const FRagdollBone RagdollBones[] = {
+		{TEXT("Bip001Pelvis"), nullptr, 0.f, 0.f, 0.f},
+		{TEXT("Bip001Spine"), TEXT("Bip001Spine1"), 20.f, 15.f, 15.f},
+		{TEXT("Bip001Spine1"), TEXT("Bip001Spine2"), 20.f, 15.f, 15.f},
+		{TEXT("Bip001Spine2"), TEXT("Bip001Neck"), 20.f, 15.f, 15.f},
+		{TEXT("Bip001Neck"), TEXT("Bip001Head"), 30.f, 25.f, 30.f},
+		{TEXT("Bip001Head"), nullptr, 35.f, 25.f, 45.f},
+		{TEXT("Bip001LUpperArm"), TEXT("Bip001LForearm"), 75.f, 50.f, 45.f},
+		{TEXT("Bip001LForearm"), TEXT("Bip001LHand"), 70.f, 5.f, 35.f},
+		{TEXT("Bip001LHand"), nullptr, 45.f, 25.f, 20.f},
+		{TEXT("Bip001RUpperArm"), TEXT("Bip001RForearm"), 75.f, 50.f, 45.f},
+		{TEXT("Bip001RForearm"), TEXT("Bip001RHand"), 70.f, 5.f, 35.f},
+		{TEXT("Bip001RHand"), nullptr, 45.f, 25.f, 20.f},
+		{TEXT("Bip001LThigh"), TEXT("Bip001LCalf"), 60.f, 30.f, 20.f},
+		{TEXT("Bip001LCalf"), TEXT("Bip001LFoot"), 65.f, 5.f, 10.f},
+		{TEXT("Bip001LFoot"), nullptr, 30.f, 15.f, 10.f},
+		{TEXT("Bip001RThigh"), TEXT("Bip001RCalf"), 60.f, 30.f, 20.f},
+		{TEXT("Bip001RCalf"), TEXT("Bip001RFoot"), 65.f, 5.f, 10.f},
+		{TEXT("Bip001RFoot"), nullptr, 30.f, 15.f, 10.f},
+	};
+	// 애니메이션에서 본 범위 밖으로 더 허용하는 각도.
+	constexpr double JointMarginDegrees = 10.0;
+	constexpr double MaxJointLimitDegrees = 150.0;
+
+	// 관절 한계를 맞출 자세들. 바인드 포즈와 로코모션 블렌드 스페이스의 모든 클립을 고르게 샘플링한다.
+	// 각 자세는 메시 본 순서의 로컬 트랜스폼이다.
+	TArray<TArray<FTransform>> SampleRagdollPoses(const USkeletalMesh* Mesh, const UBlendSpace* Locomotion)
+	{
+		const FReferenceSkeleton& MeshBones = Mesh->GetRefSkeleton();
+		const FReferenceSkeleton& SkeletonBones = Mesh->GetSkeleton()->GetReferenceSkeleton();
+		TArray<int32> SkeletonIndex;
+		for (int32 Bone = 0; Bone < MeshBones.GetRawBoneNum(); ++Bone)
+		{
+			SkeletonIndex.Add(SkeletonBones.FindBoneIndex(MeshBones.GetBoneName(Bone)));
+		}
+		TArray<TArray<FTransform>> Poses;
+		Poses.Add(MeshBones.GetRefBonePose());
+		TSet<const UAnimSequence*> Sampled;
+		for (const FBlendSample& Sample : Locomotion->GetBlendSamples())
+		{
+			const UAnimSequence* Sequence = Sample.Animation.Get();
+			if (!Sequence || Sampled.Contains(Sequence))
+			{
+				continue;
+			}
+			Sampled.Add(Sequence);
+			constexpr int32 Steps = 16;
+			for (int32 Step = 0; Step < Steps; ++Step)
+			{
+				const FAnimExtractContext Context(Sequence->GetPlayLength() * Step / Steps);
+				TArray<FTransform>& Pose = Poses.Add_GetRef(MeshBones.GetRefBonePose());
+				for (int32 Bone = 0; Bone < Pose.Num(); ++Bone)
+				{
+					if (SkeletonIndex[Bone] != INDEX_NONE)
+					{
+						Sequence->GetBoneTransform(Pose[Bone], FSkeletonPoseBoneIndex(SkeletonIndex[Bone]), Context, false);
+					}
+				}
+			}
+		}
+		return Poses;
+	}
+
+	// Parent 본 공간에서 본 Child 본. 사이에 바디 없는 본(쇄골 등)이 있어도 이어서 곱한다.
+	FTransform ChainTransform(const TArray<FTransform>& Pose, const FReferenceSkeleton& Skeleton, int32 Child, int32 Parent)
+	{
+		FTransform Result = FTransform::Identity;
+		for (int32 Bone = Child; Bone != Parent && Bone != INDEX_NONE; Bone = Skeleton.GetParentIndex(Bone))
+		{
+			Result = Result * Pose[Bone];
+		}
+		return Result;
+	}
+
+	// 관절 프레임 기준 회전을 X축 비틀림과 스윙으로 나눈다. 스윙은 회전축×각도 벡터의 Y·Z 성분(라디안)이다.
+	// 엔진 관절에서 Swing1은 Z축, Swing2는 Y축, Twist는 X축 회전이다.
+	struct FJointAngles
+	{
+		double Y = 0.0;
+		double Z = 0.0;
+		double Twist = 0.0;
+	};
+
+	FJointAngles DecomposeJoint(const FQuat& Rotation)
+	{
+		FQuat Swing, Twist;
+		Rotation.GetNormalized().ToSwingTwist(FVector::XAxisVector, Swing, Twist);
+		if (Swing.W < 0.0)
+		{
+			Swing = Swing * -1.0;
+		}
+		FVector Axis;
+		double Angle;
+		Swing.ToAxisAndAngle(Axis, Angle);
+		return {Axis.Y * Angle, Axis.Z * Angle, FMath::UnwindRadians(Twist.GetTwistAngle(FVector::XAxisVector))};
+	}
+
+	struct FJointFit
+	{
+		FQuat ChildFrame = FQuat::Identity; // 자식 바디 공간의 관절 프레임
+		FQuat Neutral = FQuat::Identity;    // 한계 원뿔의 중심 자세. 부모 바디 공간에서 본 자식 바디 회전
+		double Swing1 = 0.0;
+		double Swing2 = 0.0;
+		double Twist = 0.0;
+	};
+
+	// 샘플 자세가 모두 들어가는 가장 작은 타원 원뿔을 찾는다. 중심은 샘플 범위의 가운데, 장축은 Z(Swing1)로 돌린다.
+	// 바인드 포즈만 기준으로 대칭 한계를 두면 총을 든 자세가 한계 밖이라, 래그돌 첫 프레임에 관절이 튄다.
+	FJointFit FitJoint(const TArray<FQuat>& Rotations, const FVector& Along, const FRagdollBone& Minimum)
+	{
+		FJointFit Fit;
+		const FQuat Base = FRotationMatrix::MakeFromX(Along).ToQuat();
+		Fit.Neutral = Rotations[0];
+		TArray<FJointAngles> Samples;
+		const auto Measure = [&](const FQuat& Frame)
+		{
+			Samples.Reset();
+			for (const FQuat& Rotation : Rotations)
+			{
+				Samples.Add(DecomposeJoint(Frame.Inverse() * Fit.Neutral.Inverse() * Rotation * Frame));
+			}
+		};
+		for (int32 Pass = 0; Pass < 3; ++Pass)
+		{
+			Measure(Base);
+			FJointAngles Low{UE_BIG_NUMBER, UE_BIG_NUMBER, UE_BIG_NUMBER};
+			FJointAngles High{-UE_BIG_NUMBER, -UE_BIG_NUMBER, -UE_BIG_NUMBER};
+			for (const FJointAngles& Sample : Samples)
+			{
+				Low = {FMath::Min(Low.Y, Sample.Y), FMath::Min(Low.Z, Sample.Z), FMath::Min(Low.Twist, Sample.Twist)};
+				High = {FMath::Max(High.Y, Sample.Y), FMath::Max(High.Z, Sample.Z), FMath::Max(High.Twist, Sample.Twist)};
+			}
+			const FVector Swing(0.0, (Low.Y + High.Y) * 0.5, (Low.Z + High.Z) * 0.5);
+			const FQuat Center = (Swing.IsNearlyZero() ? FQuat::Identity : FQuat(Swing.GetSafeNormal(), Swing.Size())) *
+				FQuat(FVector::XAxisVector, (Low.Twist + High.Twist) * 0.5);
+			Fit.Neutral = (Fit.Neutral * Base * Center * Base.Inverse()).GetNormalized();
+		}
+
+		double BestArea = UE_BIG_NUMBER;
+		constexpr double Floor = 1e-3;
+		for (int32 Step = 0; Step < 36; ++Step)
+		{
+			const FQuat Frame = Base * FQuat(FVector::XAxisVector, UE_DOUBLE_PI * Step / 36.0);
+			Measure(Frame);
+			double Z = Floor, Y = Floor, Twist = 0.0;
+			for (const FJointAngles& Sample : Samples)
+			{
+				Z = FMath::Max(Z, FMath::Abs(Sample.Z));
+				Y = FMath::Max(Y, FMath::Abs(Sample.Y));
+				Twist = FMath::Max(Twist, FMath::Abs(Sample.Twist));
+			}
+			double Scale = 1.0;
+			for (const FJointAngles& Sample : Samples)
+			{
+				Scale = FMath::Max(Scale, FMath::Sqrt(FMath::Square(Sample.Z / Z) + FMath::Square(Sample.Y / Y)));
+			}
+			Z *= Scale;
+			Y *= Scale;
+			if (Z >= Y && Z * Y < BestArea)
+			{
+				BestArea = Z * Y;
+				Fit.ChildFrame = Frame;
+				Fit.Swing1 = FMath::RadiansToDegrees(Z);
+				Fit.Swing2 = FMath::RadiansToDegrees(Y);
+				Fit.Twist = FMath::RadiansToDegrees(Twist);
+			}
+		}
+		Fit.Swing1 = FMath::Min(FMath::Max(Fit.Swing1 + JointMarginDegrees, double(Minimum.Swing)), MaxJointLimitDegrees);
+		Fit.Swing2 = FMath::Min(FMath::Max(Fit.Swing2 + JointMarginDegrees, double(Minimum.MinorSwing)), MaxJointLimitDegrees);
+		Fit.Twist = FMath::Min(FMath::Max(Fit.Twist + JointMarginDegrees, double(Minimum.Twist)), MaxJointLimitDegrees);
+		return Fit;
+	}
+
+	// 관절의 비틀림 축: 다음 본 방향, 없으면 Biped 자식 본들의 평균 방향(본 공간).
+	FVector BoneAxis(const FReferenceSkeleton& Skeleton, int32 Bone, const TCHAR* Along)
+	{
+		const TArray<FTransform>& Ref = Skeleton.GetRefBonePose();
+		if (Along)
+		{
+			const int32 Next = Skeleton.FindBoneIndex(Along);
+			if (Next != INDEX_NONE)
+			{
+				const FVector Direction = ChainTransform(Ref, Skeleton, Next, Bone).GetLocation().GetSafeNormal();
+				if (!Direction.IsNearlyZero())
+				{
+					return Direction;
+				}
+			}
+		}
+		FVector Sum = FVector::ZeroVector;
+		for (int32 Child = Bone + 1; Child < Skeleton.GetRawBoneNum(); ++Child)
+		{
+			if (Skeleton.GetParentIndex(Child) == Bone && Skeleton.GetBoneName(Child).ToString().StartsWith(TEXT("Bip001")))
+			{
+				Sum += Ref[Child].GetLocation().GetSafeNormal();
+			}
+		}
+		return Sum.IsNearlyZero() ? FVector::XAxisVector : Sum.GetSafeNormal();
+	}
+
+	bool IsUnder(const FReferenceSkeleton& Skeleton, int32 Bone, int32 Ancestor)
+	{
+		for (; Bone != INDEX_NONE; Bone = Skeleton.GetParentIndex(Bone))
+		{
+			if (Bone == Ancestor)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// 발 바디는 바닥면이 발바닥과 같은 상자로 만든다. 본 축에 맞춘 캡슐은 끝이 둥글어 서 있을 때부터 바닥 아래로 나와,
+	// 래그돌이 시작되면 바닥이 발을 밀어 올리며 다리가 튄다.
+	void FitFootBox(UBodySetup* Body, const USkeletalMesh* Mesh, int32 Foot, const TArray<FBoneVertInfo>& Infos)
+	{
+		const FReferenceSkeleton& Skeleton = Mesh->GetRefSkeleton();
+		const FTransform FootInMesh = ReferenceComponentSpace(Mesh, Skeleton.GetBoneName(Foot));
+		TArray<FVector> Points;
+		for (int32 Bone = Foot; Bone < Skeleton.GetRawBoneNum(); ++Bone)
+		{
+			if (IsUnder(Skeleton, Bone, Foot) && Skeleton.GetBoneName(Bone).ToString().StartsWith(TEXT("Bip001")))
+			{
+				const FTransform BoneInMesh = ReferenceComponentSpace(Mesh, Skeleton.GetBoneName(Bone));
+				for (const FVector3f& Position : Infos[Bone].Positions)
+				{
+					Points.Add(BoneInMesh.TransformPosition(FVector(Position)));
+				}
+			}
+		}
+		if (Points.IsEmpty())
+		{
+			UE_LOG(LogCombatAemeath, Warning, TEXT("%s에 정점이 없어 캡슐을 그대로 둡니다."), *Skeleton.GetBoneName(Foot).ToString());
+			return;
+		}
+		FVector Forward = FVector::ZeroVector;
+		for (const FVector& Point : Points)
+		{
+			Forward += Point - FootInMesh.GetLocation();
+		}
+		Forward.Z = 0.0;
+		Forward = Forward.IsNearlyZero() ? FVector::YAxisVector : Forward.GetSafeNormal();
+		const FQuat Ground = FRotationMatrix::MakeFromXZ(Forward, FVector::ZAxisVector).ToQuat();
+		FBox Bounds(ForceInit);
+		for (const FVector& Point : Points)
+		{
+			Bounds += Ground.UnrotateVector(Point);
+		}
+		const FTransform BoxInFoot =
+			FTransform(Ground, Ground.RotateVector(Bounds.GetCenter())).GetRelativeTransform(FootInMesh);
+		const FVector Size = Bounds.GetSize();
+		FKBoxElem Box(Size.X, Size.Y, Size.Z);
+		Box.Center = BoxInFoot.GetLocation();
+		Box.Rotation = BoxInFoot.Rotator();
+		Body->AggGeom.EmptyElements();
+		Body->AggGeom.BoxElems.Add(Box);
+	}
 
 	// 처음 자세에서 겹치는 바디끼리는 충돌을 끈다. 엔진의 자동 생성과 같은 처리다.
 	void DisableOverlappingCollision(UPhysicsAsset* Asset, USkeletalMesh* Mesh)
@@ -530,21 +794,24 @@ namespace CombatAemeathSetup
 	// 바디 모양은 그 본과 바디 없는 Biped 자식 본(트위스트, 손가락, 발가락, 쇄골)의 정점으로 잡는다.
 	// Biped가 아닌 본(머리카락, 치마, 장식, 무기 위치)은 바디도 만들지 않고 부모 바디 모양에도 섞지 않는다.
 	// 섞으면 긴 머리카락이 머리 캡슐을, 치마가 골반 캡슐을 부풀린다.
-	bool BuildPhysicsBodies(UPhysicsAsset* Asset, USkeletalMesh* Mesh)
+	bool BuildPhysicsBodies(UPhysicsAsset* Asset, USkeletalMesh* Mesh, const UBlendSpace* Locomotion)
 	{
 		const FReferenceSkeleton& Skeleton = Mesh->GetRefSkeleton();
 		TArray<int32> BodyBones;
-		for (const TCHAR* Name : PhysicsBodyBones)
+		TMap<int32, const FRagdollBone*> RagdollBoneOf;
+		for (const FRagdollBone& Entry : RagdollBones)
 		{
-			const int32 Bone = Skeleton.FindBoneIndex(Name);
+			const int32 Bone = Skeleton.FindBoneIndex(Entry.Bone);
 			if (Bone == INDEX_NONE)
 			{
-				UE_LOG(LogCombatAemeath, Error, TEXT("피직스 바디 본 %s가 없습니다."), Name);
+				UE_LOG(LogCombatAemeath, Error, TEXT("피직스 바디 본 %s가 없습니다."), Entry.Bone);
 				return false;
 			}
 			BodyBones.Add(Bone);
+			RagdollBoneOf.Add(Bone, &Entry);
 		}
 		BodyBones.Sort(); // 레퍼런스 스켈레톤은 부모가 자식보다 앞이라, 부모 바디가 먼저 생긴다.
+		const TArray<TArray<FTransform>> Poses = SampleRagdollPoses(Mesh, Locomotion);
 		TArray<int32> KeepOut = BodyBones;
 		for (int32 Bone = 0; Bone < Skeleton.GetRawBoneNum(); ++Bone)
 		{
@@ -562,7 +829,6 @@ namespace CombatAemeathSetup
 		Params.bIncludeChildBones = true;
 		Params.bAutoOrientToBone = true;
 		Params.bAlwaysUseVertices = true;
-		Params.AngularConstraintMode = ACM_Limited;
 
 		Asset->SetPreviewMesh(Mesh, false);
 		for (const int32 Bone : BodyBones)
@@ -574,6 +840,10 @@ namespace CombatAemeathSetup
 			{
 				UE_LOG(LogCombatAemeath, Error, TEXT("%s 바디 모양을 만들지 못했습니다."), *BoneName.ToString());
 				return false;
+			}
+			if (BoneName == LeftFootBone || BoneName == RightFootBone)
+			{
+				FitFootBox(Asset->SkeletalBodySetups[Body], Mesh, Bone, Infos);
 			}
 			int32 Parent = Skeleton.GetParentIndex(Bone);
 			while (Parent != INDEX_NONE && !BodyBones.Contains(Parent))
@@ -587,14 +857,26 @@ namespace CombatAemeathSetup
 			const FName ParentName = Skeleton.GetBoneName(Parent);
 			const int32 Constraint = FPhysicsAssetUtils::CreateNewConstraint(Asset, BoneName);
 			UPhysicsConstraintTemplate* Template = Asset->ConstraintSetup[Constraint];
-			Template->DefaultInstance.SetAngularSwing1Motion(Params.AngularConstraintMode);
-			Template->DefaultInstance.SetAngularSwing2Motion(Params.AngularConstraintMode);
-			Template->DefaultInstance.SetAngularTwistMotion(Params.AngularConstraintMode);
-			// 관절은 자식 본 원점에 둔다.
-			Template->DefaultInstance.ConstraintBone1 = BoneName;
-			Template->DefaultInstance.ConstraintBone2 = ParentName;
-			Template->DefaultInstance.SnapTransformsToDefault(EConstraintTransformComponentFlags::All, Asset);
-			Template->SetDefaultProfile(Template->DefaultInstance);
+			FConstraintInstance& Joint = Template->DefaultInstance;
+			Joint.ConstraintBone1 = BoneName;
+			Joint.ConstraintBone2 = ParentName;
+			TArray<FQuat> Rotations;
+			for (const TArray<FTransform>& Pose : Poses)
+			{
+				Rotations.Add(ChainTransform(Pose, Skeleton, Bone, Parent).GetRotation().GetNormalized());
+			}
+			const FRagdollBone& Entry = *RagdollBoneOf[Bone];
+			const FJointFit Fit = FitJoint(Rotations, BoneAxis(Skeleton, Bone, Entry.Along), Entry);
+			// 관절은 자식 본 원점에 둔다. 두 프레임은 Neutral 자세에서 겹친다.
+			Joint.SetRefFrame(EConstraintFrame::Frame1, FTransform(Fit.ChildFrame, FVector::ZeroVector));
+			Joint.SetRefFrame(EConstraintFrame::Frame2, FTransform(Fit.Neutral * Fit.ChildFrame,
+				ChainTransform(Skeleton.GetRefBonePose(), Skeleton, Bone, Parent).GetLocation()));
+			Joint.SetAngularSwing1Limit(ACM_Limited, static_cast<float>(Fit.Swing1));
+			Joint.SetAngularSwing2Limit(ACM_Limited, static_cast<float>(Fit.Swing2));
+			Joint.SetAngularTwistLimit(ACM_Limited, static_cast<float>(Fit.Twist));
+			Template->SetDefaultProfile(Joint);
+			UE_LOG(LogCombatAemeath, Display, TEXT("관절 %s: 스윙 %.0f/%.0f도, 비틀림 %.0f도 (자세 %d개)"),
+				*BoneName.ToString(), Fit.Swing1, Fit.Swing2, Fit.Twist, Rotations.Num());
 			Asset->DisableCollision(Body, Asset->FindBodyIndex(ParentName));
 		}
 		Asset->UpdateBodySetupIndexMap();
@@ -606,29 +888,47 @@ namespace CombatAemeathSetup
 	}
 
 	// 사망 래그돌용 피직스 에셋을 만들어 메시에 지정한다. 메시에 이미 피직스 에셋이 있으면 그대로 둔다.
-	bool CreatePhysicsAsset(USkeletalMesh* Mesh)
+	// bRebuild(-RebuildRagdoll)이면 이 커맨드릿이 만든 PA_Aemeath를 같은 자리에서 다시 만든다.
+	// 에디터에서 손본 값도 사라지므로 명시적으로 요청할 때만 한다.
+	bool CreatePhysicsAsset(USkeletalMesh* Mesh, const UBlendSpace* Locomotion, bool bRebuild)
 	{
-		if (UPhysicsAsset* Current = Mesh->GetPhysicsAsset())
+		const FString Name = TEXT("PA_Aemeath");
+		UPhysicsAsset* Asset = LoadExisting<UPhysicsAsset>(OutputFolder, Name);
+		UPhysicsAsset* Current = Mesh->GetPhysicsAsset();
+		if (Current && !(bRebuild && Current == Asset))
 		{
 			UE_LOG(LogCombatAemeath, Display, TEXT("%s에 피직스 에셋 %s가 이미 있어 그대로 둡니다."), *Mesh->GetName(),
 				*Current->GetName());
 			return true;
 		}
-		const FString Name = TEXT("PA_Aemeath");
-		UPhysicsAsset* Asset = LoadExisting<UPhysicsAsset>(OutputFolder, Name);
+		const bool bBuild = !Asset || bRebuild;
 		if (!Asset)
 		{
 			UPackage* Package = CreatePackage(*(OutputFolder / Name));
 			Asset = NewObject<UPhysicsAsset>(Package, FName(*Name), RF_Public | RF_Standalone | RF_Transactional);
-			if (!BuildPhysicsBodies(Asset, Mesh))
-			{
-				return false;
-			}
 			FAssetRegistryModule::AssetCreated(Asset);
-			if (!SaveAsset(Asset))
+		}
+		else if (bRebuild)
+		{
+			Asset->Modify();
+			while (!Asset->ConstraintSetup.IsEmpty())
 			{
-				return false;
+				FPhysicsAssetUtils::DestroyConstraint(Asset, Asset->ConstraintSetup.Num() - 1);
 			}
+			while (!Asset->SkeletalBodySetups.IsEmpty())
+			{
+				FPhysicsAssetUtils::DestroyBody(Asset, Asset->SkeletalBodySetups.Num() - 1);
+			}
+			Asset->CollisionDisableTable.Empty();
+			UE_LOG(LogCombatAemeath, Display, TEXT("%s를 다시 만듭니다."), *Name);
+		}
+		if (bBuild && (!BuildPhysicsBodies(Asset, Mesh, Locomotion) || !SaveAsset(Asset)))
+		{
+			return false;
+		}
+		if (Current == Asset)
+		{
+			return true;
 		}
 		Mesh->Modify();
 		Mesh->SetPhysicsAsset(Asset);
@@ -668,7 +968,8 @@ int32 UCombatAemeathSetupCommandlet::Main(const FString& Params)
 	UBlendSpace* BlendSpace = CreateBlendSpace(Skeleton, Idle, Speeds);
 	UClass* AnimClass = BlendSpace ? CreateAnimBlueprint(Skeleton, Mesh, BlendSpace, Grip, Speeds.Run) : nullptr;
 	UCharacterDataAsset* Data = AnimClass ? CreateCharacterData(Mannequin, Mesh, AnimClass) : nullptr;
-	if (!Data || !FitBodyToCapsule(Data, Mesh) || !CreatePhysicsAsset(Mesh))
+	if (!Data || !FitBodyToCapsule(Data, Mesh) ||
+		!CreatePhysicsAsset(Mesh, BlendSpace, FParse::Param(*Params, TEXT("RebuildRagdoll"))))
 	{
 		return 1;
 	}

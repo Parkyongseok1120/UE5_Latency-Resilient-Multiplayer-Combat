@@ -291,6 +291,7 @@ void UCharacterPresentationComponent::StartDeathRagdoll()
 	Mesh->SetAllBodiesSimulatePhysics(true);
 	Mesh->SetSimulatePhysics(true);
 	Mesh->SetPhysicsLinearVelocity(InheritedVelocity);
-	Mesh->AddImpulse((-Character->GetActorForwardVector() * 90.f + FVector(0.f, 0.f, 35.f)), TEXT("pelvis"), true);
+	// NAME_None is the root body (the pelvis). Bone names differ per skeleton, e.g. Bip001Pelvis on Aemeath.
+	Mesh->AddImpulse((-Character->GetActorForwardVector() * 90.f + FVector(0.f, 0.f, 35.f)), NAME_None, true);
 	Mesh->WakeAllRigidBodies();
 }

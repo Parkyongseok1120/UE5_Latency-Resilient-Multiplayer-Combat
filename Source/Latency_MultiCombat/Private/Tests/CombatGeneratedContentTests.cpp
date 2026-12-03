@@ -15,6 +15,10 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/ScopeExit.h"
 #include "MVVMSubsystem.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/PhysicsConstraintTemplate.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
+#include "UObject/Package.h"
 #include "UI/CombatUIConversionLibrary.h"
 #include "UI/CombatUISettings.h"
 #include "UI/ViewModels/CombatExperimentViewModel.h"
@@ -49,6 +53,186 @@ namespace CombatGeneratedContentTests
 	{
 		const UMVVMView* View = UMVVMSubsystem::GetViewFromUserWidget(Widget);
 		return View ? View->GetViewModel(Name).GetObject() : nullptr;
+	}
+
+	double AngleDegrees(const FQuat& Rotation)
+	{
+		const double Degrees = FMath::RadiansToDegrees(Rotation.GetAngle());
+		return Degrees > 180.0 ? 360.0 - Degrees : Degrees;
+	}
+
+	struct FRagdollJointSample
+	{
+		FName Joint;
+		double PoseSwing = 0.0; // 사망 직전 자세의 관절 각도. 관절 기준 프레임에서 잰 값.
+		double PoseTwist = 0.0;
+		double SwingLimit = 0.0;
+		double TwistLimit = 0.0;
+		double Snap = 0.0; // 래그돌 첫 두 물리 프레임 동안 관절이 돈 각도
+		double AnchorError = 0.0; // 사망 직전 자세에서 관절 위치가 피직스 에셋의 관절 위치와 어긋난 거리(cm)
+		FString Between; // 부모 바디 본과 자식 바디 본 사이의, 바디 없는 본
+	};
+
+	// 라이플 자세로 선 Aemeath를 죽이고, 래그돌 첫 두 프레임 동안 각 관절이 얼마나 튀는지 잰다.
+	TArray<FRagdollJointSample> MeasureRagdollStart(UCharacterDataAsset* Data, TFunctionRef<void(UPhysicsAsset*)> Edit,
+		double& OutPelvisDrop, TArray<FString>& OutTrace)
+	{
+		FFPSBaselineTestWorld Fixture;
+		AActor* Floor = Fixture.World->SpawnActor<AActor>();
+		UBoxComponent* FloorCollision = NewObject<UBoxComponent>(Floor);
+		Floor->SetRootComponent(FloorCollision);
+		FloorCollision->SetBoxExtent(FVector(10000.f, 10000.f, 50.f));
+		FloorCollision->SetCollisionProfileName(TEXT("BlockAll"));
+		FloorCollision->RegisterComponent();
+		Floor->SetActorLocation(FVector(0.f, 0.f, -50.f));
+
+		ACombatCharacter* Pawn = Fixture.World->SpawnActorDeferred<ACombatCharacter>(
+			ACombatCharacter::StaticClass(), FTransform(FVector(0.f, 0.f, 100.f)));
+		Pawn->CharacterData = Data;
+		UGameplayStatics::FinishSpawningActor(Pawn, Pawn->GetActorTransform());
+		ACombatPlayerController* PC = Fixture.World->SpawnActor<ACombatPlayerController>();
+		PC->SetAsLocalPlayerController();
+		PC->GetPlayerState<ACombatPlayerState>()->SetTeam(ETeamSide::Red);
+		PC->Possess(Pawn);
+		USkeletalMeshComponent* Mesh = Pawn->GetMesh();
+		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		UPhysicsAsset* Asset = DuplicateObject(Mesh->GetPhysicsAsset(), GetTransientPackage());
+		Edit(Asset);
+		Asset->UpdateBodySetupIndexMap();
+		Asset->UpdateBoundsBodiesArray();
+		Mesh->SetPhysicsAsset(Asset, true);
+		PC->SetControlRotation(FRotator::ZeroRotator);
+		Fixture.Advance(0.4f);
+
+		TArray<FRagdollJointSample> Samples;
+		TArray<FQuat> Before;
+		for (const UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+		{
+			const FConstraintInstance& Joint = Template->DefaultInstance;
+			const FQuat Child = Mesh->GetBoneQuaternion(Joint.ConstraintBone1);
+			const FQuat Parent = Mesh->GetBoneQuaternion(Joint.ConstraintBone2);
+			const FQuat Relative = (Parent * Joint.GetRefFrame(EConstraintFrame::Frame2).GetRotation()).Inverse() *
+				(Child * Joint.GetRefFrame(EConstraintFrame::Frame1).GetRotation());
+			FQuat Swing, Twist;
+			Relative.ToSwingTwist(FVector::ForwardVector, Swing, Twist);
+			FRagdollJointSample& Sample = Samples.AddDefaulted_GetRef();
+			Sample.Joint = Joint.ConstraintBone1;
+			Sample.PoseSwing = AngleDegrees(Swing);
+			Sample.PoseTwist = AngleDegrees(Twist);
+			Sample.SwingLimit = FMath::Max(Joint.GetAngularSwing1Limit(), Joint.GetAngularSwing2Limit());
+			Sample.TwistLimit = Joint.GetAngularTwistLimit();
+			const FTransform ChildTM = Mesh->GetBoneTransform(Mesh->GetBoneIndex(Joint.ConstraintBone1));
+			const FTransform ParentTM = Mesh->GetBoneTransform(Mesh->GetBoneIndex(Joint.ConstraintBone2));
+			Sample.AnchorError =
+				FVector::Distance(ParentTM.TransformPosition(Joint.GetRefFrame(EConstraintFrame::Frame2).GetLocation()),
+					ChildTM.TransformPosition(Joint.GetRefFrame(EConstraintFrame::Frame1).GetLocation()));
+			for (FName Bone = Mesh->GetParentBone(Joint.ConstraintBone1); !Bone.IsNone() && Bone != Joint.ConstraintBone2;
+				 Bone = Mesh->GetParentBone(Bone))
+			{
+				Sample.Between += Bone.ToString() + TEXT(" ");
+			}
+			Before.Add(Parent.Inverse() * Child);
+		}
+		const double PelvisBefore = Mesh->GetBoneLocation(TEXT("Bip001Pelvis")).Z;
+
+		const auto Trace = [&](const TCHAR* When)
+		{
+			// 바디가 본과 얼마나 다른지, 바디끼리 잰 관절 각도가 사망 전 자세에서 얼마나 바뀌었는지.
+			const UCombatAnimInstance* Anim = Cast<UCombatAnimInstance>(Mesh->GetAnimInstance());
+			FString Line = FString::Printf(TEXT("%s: paused %d anim %s ikalpha %.2f aimpitch %.1f speed %.1f montage %d |"), When,
+				Mesh->bPauseAnims, Anim ? *Anim->GetClass()->GetName() : TEXT("none"), Anim ? Anim->LeftHandIKAlpha : -1.f,
+				Anim ? Anim->AimPitch : 0.f, Anim ? Anim->LocomotionSpeed : 0.f, Anim && Anim->IsAnyMontagePlaying());
+			for (int32 Index = 0; Index < Samples.Num(); ++Index)
+			{
+				const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
+				const FBodyInstance* ChildBody = Mesh->GetBodyInstance(Joint.ConstraintBone1);
+				const FBodyInstance* ParentBody = Mesh->GetBodyInstance(Joint.ConstraintBone2);
+				if (!ChildBody || !ParentBody)
+				{
+					Line += FString::Printf(TEXT(" %s(no body)"), *Joint.ConstraintBone1.ToString());
+					continue;
+				}
+				const FQuat ChildQ = ChildBody->GetUnrealWorldTransform().GetRotation();
+				const FQuat BodyJoint = ParentBody->GetUnrealWorldTransform().GetRotation().Inverse() * ChildQ;
+				Line += FString::Printf(TEXT(" %s spin %.0f deg/s body-bone %.0f joint %.0f sim %d;"),
+					*Joint.ConstraintBone1.ToString().Replace(TEXT("Bip001"), TEXT("")),
+					FMath::RadiansToDegrees(ChildBody->GetUnrealWorldAngularVelocityInRadians().Size()),
+					FMath::RadiansToDegrees(ChildQ.AngularDistance(Mesh->GetBoneQuaternion(Joint.ConstraintBone1))),
+					FMath::RadiansToDegrees(Before[Index].AngularDistance(BodyJoint)),
+					Mesh->IsSimulatingPhysics(Joint.ConstraintBone1));
+			}
+			OutTrace.Add(Line);
+		};
+		// 살아 있는 동안의 프레임 간 관절 변화. 정지 자세라면 거의 0이어야 한다.
+		for (int32 Frame = 0; Frame < 4; ++Frame)
+		{
+			TArray<FQuat> Previous;
+			for (const UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+			{
+				const FConstraintInstance& Joint = Template->DefaultInstance;
+				Previous.Add(Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() *
+					Mesh->GetBoneQuaternion(Joint.ConstraintBone1));
+			}
+			++GFrameCounter;
+			Fixture.World->Tick(LEVELTICK_All, Frame < 2 ? 0.05f : 1.f / 60.f);
+			FString Line = FString::Printf(TEXT("alive frame %d dt %.3f (bodies %d):"), Frame, Frame < 2 ? 0.05f : 1.f / 60.f, Mesh->Bodies.Num());
+			for (const TCHAR* Bone : {TEXT("Bip001LUpperArm"), TEXT("Bip001LForearm"), TEXT("Bip001LHand"), TEXT("Bip001RForearm")})
+			{
+				if (const FBodyInstance* Body = Mesh->GetBodyInstance(Bone))
+				{
+					Line += FString::Printf(TEXT(" [%s body-bone %.0f spin %.0f]"), Bone + 6,
+						FMath::RadiansToDegrees(Body->GetUnrealWorldTransform().GetRotation().AngularDistance(Mesh->GetBoneQuaternion(Bone))),
+						FMath::RadiansToDegrees(Body->GetUnrealWorldAngularVelocityInRadians().Size()));
+				}
+			}
+			for (int32 Index = 0; Index < Previous.Num(); ++Index)
+			{
+				const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
+				const double Change = FMath::RadiansToDegrees(Previous[Index].AngularDistance(
+					Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() * Mesh->GetBoneQuaternion(Joint.ConstraintBone1)));
+				if (Change > 1.0)
+				{
+					Line += FString::Printf(TEXT(" %s %.1f;"), *Joint.ConstraintBone1.ToString().Replace(TEXT("Bip001"), TEXT("")), Change);
+				}
+			}
+			OutTrace.Add(Line);
+		}
+		for (int32 Index = 0; Index < Before.Num(); ++Index)
+		{
+			const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
+			Before[Index] = Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() * Mesh->GetBoneQuaternion(Joint.ConstraintBone1);
+		}
+		for (const TCHAR* Bone : {TEXT("Bip001LFoot"), TEXT("Bip001RFoot"), TEXT("Bip001LCalf")})
+		{
+			if (const FBodyInstance* Body = Mesh->GetBodyInstance(Bone))
+			{
+				OutTrace.Add(FString::Printf(TEXT("%s body bottom %.1f cm above the floor, bone %.1f cm"), Bone,
+					Body->GetBodyBounds().Min.Z, Mesh->GetBoneLocation(Bone).Z));
+			}
+		}
+		const bool bUsesEdited = Mesh->GetPhysicsAsset() == Asset;
+		Pawn->TakeDamage(1000.f, FDamageEvent(), nullptr, nullptr);
+		OutTrace.Add(FString::Printf(TEXT("edited asset in use %d->%d, bodies %d, constraints %d, first joint linear %d swing %d"),
+			bUsesEdited, Mesh->GetPhysicsAsset() == Asset, Mesh->Bodies.Num(), Mesh->Constraints.Num(),
+			Mesh->Constraints.Num() ? int32(Mesh->Constraints[0]->GetLinearXMotion()) : -1,
+			Mesh->Constraints.Num() ? int32(Mesh->Constraints[0]->GetAngularSwing1Motion()) : -1));
+		Trace(TEXT("death"));
+		for (int32 Frame = 0; Frame < 2; ++Frame)
+		{
+			++GFrameCounter;
+			Fixture.World->Tick(LEVELTICK_All, 1.f / 60.f);
+			Trace(Frame == 0 ? TEXT("frame1") : TEXT("frame2"));
+		}
+		for (int32 Index = 0; Index < Samples.Num(); ++Index)
+		{
+			const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
+			const FQuat After =
+				Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() * Mesh->GetBoneQuaternion(Joint.ConstraintBone1);
+			Samples[Index].Snap = FMath::RadiansToDegrees(Before[Index].AngularDistance(After));
+		}
+		Fixture.Advance(0.5f);
+		OutPelvisDrop = PelvisBefore - Mesh->GetBoneLocation(TEXT("Bip001Pelvis")).Z;
+		return Samples;
 	}
 }
 
@@ -277,6 +461,152 @@ bool FCombatAemeathCharacterTest::RunTest(const FString& Parameters)
 	Pawn->TakeDamage(1000.f, FDamageEvent(), nullptr, nullptr);
 	TestTrue(TEXT("Death starts the ragdoll"), Pawn->Presentation->IsRagdollActive());
 	TestTrue(TEXT("Ragdoll simulates the pelvis"), Mesh->IsSimulatingPhysics(TEXT("Bip001Pelvis")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatAemeathRagdollStartTest, "LatencyCombat.Animation.AemeathRagdollStart",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCombatAemeathRagdollStartTest::RunTest(const FString& Parameters)
+{
+	using namespace CombatGeneratedContentTests;
+	UCharacterDataAsset* Data =
+		LoadObject<UCharacterDataAsset>(nullptr, TEXT("/Game/Data/DA_Character_Aemeath.DA_Character_Aemeath"));
+	if (!TestNotNull(TEXT("Aemeath character data exists"), Data))
+	{
+		return false;
+	}
+	const auto MaxSnap = [](const TArray<FRagdollJointSample>& Samples)
+	{
+		double Max = 0.0;
+		for (const FRagdollJointSample& Sample : Samples)
+		{
+			Max = FMath::Max(Max, Sample.Snap);
+		}
+		return Max;
+	};
+	double Drop = 0.0;
+	TArray<FString> Trace;
+	const TArray<FRagdollJointSample> Current = MeasureRagdollStart(Data, [](UPhysicsAsset*) {}, Drop, Trace);
+	for (const FString& Line : Trace)
+	{
+		AddInfo(Line);
+	}
+	for (const FRagdollJointSample& Sample : Current)
+	{
+		AddInfo(FString::Printf(TEXT("%s pose swing %.0f/%.0f twist %.0f/%.0f, anchor off %.1f cm, snap %.1f deg, via [%s]"),
+			*Sample.Joint.ToString(), Sample.PoseSwing, Sample.SwingLimit, Sample.PoseTwist, Sample.TwistLimit,
+			Sample.AnchorError, Sample.Snap, *Sample.Between));
+	}
+	AddInfo(FString::Printf(TEXT("Current: max snap %.1f deg, pelvis dropped %.1f cm in 0.5 s"), MaxSnap(Current), Drop));
+
+	const TArray<FRagdollJointSample> AnimationOnly = MeasureRagdollStart(Data,
+		[](UPhysicsAsset* Asset)
+		{
+			for (USkeletalBodySetup* Body : Asset->SkeletalBodySetups)
+			{
+				Body->PhysicsType = PhysType_Kinematic;
+			}
+		},
+		Drop, Trace);
+	AddInfo(Trace.Last(3));
+	AddInfo(FString::Printf(TEXT("Bodies kept kinematic (animation only): max snap %.1f deg"), MaxSnap(AnimationOnly)));
+	for (const FRagdollJointSample& Sample : AnimationOnly)
+	{
+		AddInfo(FString::Printf(TEXT("  animation-only %s snap %.1f deg"), *Sample.Joint.ToString(), Sample.Snap));
+	}
+
+	const TArray<FRagdollJointSample> FreeLinear = MeasureRagdollStart(Data,
+		[](UPhysicsAsset* Asset)
+		{
+			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+			{
+				Template->DefaultInstance.SetLinearXMotion(LCM_Free);
+				Template->DefaultInstance.SetLinearYMotion(LCM_Free);
+				Template->DefaultInstance.SetLinearZMotion(LCM_Free);
+				Template->SetDefaultProfile(Template->DefaultInstance);
+			}
+		},
+		Drop, Trace);
+	AddInfo(Trace.Last(3));
+	AddInfo(FString::Printf(TEXT("Joints free to separate: max snap %.1f deg"), MaxSnap(FreeLinear)));
+
+	const TArray<FRagdollJointSample> FreeAngular = MeasureRagdollStart(Data,
+		[](UPhysicsAsset* Asset)
+		{
+			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+			{
+				Template->DefaultInstance.SetAngularSwing1Motion(ACM_Free);
+				Template->DefaultInstance.SetAngularSwing2Motion(ACM_Free);
+				Template->DefaultInstance.SetAngularTwistMotion(ACM_Free);
+				Template->SetDefaultProfile(Template->DefaultInstance);
+			}
+		},
+		Drop, Trace);
+	AddInfo(Trace.Last(3));
+	AddInfo(FString::Printf(TEXT("No joint angle limits: max snap %.1f deg"), MaxSnap(FreeAngular)));
+	for (const FRagdollJointSample& Sample : FreeAngular)
+	{
+		AddInfo(FString::Printf(TEXT("  free-angle %s snap %.1f deg"), *Sample.Joint.ToString(), Sample.Snap));
+	}
+	const TArray<FRagdollJointSample> FreeAngularNoCollision = MeasureRagdollStart(Data,
+		[](UPhysicsAsset* Asset)
+		{
+			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+			{
+				Template->DefaultInstance.SetAngularSwing1Motion(ACM_Free);
+				Template->DefaultInstance.SetAngularSwing2Motion(ACM_Free);
+				Template->DefaultInstance.SetAngularTwistMotion(ACM_Free);
+				Template->SetDefaultProfile(Template->DefaultInstance);
+			}
+			for (int32 A = 0; A < Asset->SkeletalBodySetups.Num(); ++A)
+			{
+				for (int32 B = A + 1; B < Asset->SkeletalBodySetups.Num(); ++B)
+				{
+					Asset->DisableCollision(A, B);
+				}
+			}
+		},
+		Drop, Trace);
+	AddInfo(FString::Printf(TEXT("No angle limits, no body-body collision: max snap %.1f deg"), MaxSnap(FreeAngularNoCollision)));
+
+	const TArray<FRagdollJointSample> NoSelfCollision = MeasureRagdollStart(Data,
+		[](UPhysicsAsset* Asset)
+		{
+			for (int32 A = 0; A < Asset->SkeletalBodySetups.Num(); ++A)
+			{
+				for (int32 B = A + 1; B < Asset->SkeletalBodySetups.Num(); ++B)
+				{
+					Asset->DisableCollision(A, B);
+				}
+			}
+		},
+		Drop, Trace);
+	AddInfo(FString::Printf(TEXT("No body-body collision: max snap %.1f deg"), MaxSnap(NoSelfCollision)));
+
+	const TArray<FRagdollJointSample> Loose = MeasureRagdollStart(Data,
+		[](UPhysicsAsset* Asset)
+		{
+			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+			{
+				Template->DefaultInstance.SetLinearXMotion(LCM_Free);
+				Template->DefaultInstance.SetLinearYMotion(LCM_Free);
+				Template->DefaultInstance.SetLinearZMotion(LCM_Free);
+				Template->DefaultInstance.SetAngularSwing1Motion(ACM_Free);
+				Template->DefaultInstance.SetAngularSwing2Motion(ACM_Free);
+				Template->DefaultInstance.SetAngularTwistMotion(ACM_Free);
+				Template->SetDefaultProfile(Template->DefaultInstance);
+			}
+			for (int32 A = 0; A < Asset->SkeletalBodySetups.Num(); ++A)
+			{
+				for (int32 B = A + 1; B < Asset->SkeletalBodySetups.Num(); ++B)
+				{
+					Asset->DisableCollision(A, B);
+				}
+			}
+		},
+		Drop, Trace);
+	AddInfo(Trace.Last(3));
+	AddInfo(FString::Printf(TEXT("No joints or self-collision at all: max snap %.1f deg"), MaxSnap(Loose)));
 	return true;
 }
 #endif

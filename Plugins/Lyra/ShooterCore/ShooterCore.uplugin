@@ -1,0 +1,12 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Lyra Shooter Core (L_Expanse subset)",
+	"Description": "Launch pad materials from Lyra Starter Game 5.8 that L_Expanse uses. No Lyra code or gameplay assets.",
+	"Category": "Lyra Content",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://www.epicgames.com",
+	"CanContainContent": true,
+	"EnabledByDefault": true
+}

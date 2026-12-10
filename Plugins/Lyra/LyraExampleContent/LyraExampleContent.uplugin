@@ -1,0 +1,12 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Lyra Example Content (L_Expanse subset)",
+	"Description": "The Lyra Starter Game 5.8 example meshes and materials that L_Expanse uses.",
+	"Category": "Lyra Content",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://www.epicgames.com",
+	"CanContainContent": true,
+	"EnabledByDefault": true
+}

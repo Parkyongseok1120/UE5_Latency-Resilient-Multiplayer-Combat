@@ -1,0 +1,30 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Lyra Shooter Maps (L_Expanse)",
+	"Description": "L_Expanse from Lyra Starter Game 5.8, environment only. Lyra gameplay actors (weapon and ability spawners, launch pads, teleporters, experience) were left out. The /ShooterMaps/ mount point is kept so the map's references stay valid.",
+	"Category": "Lyra Content",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://www.epicgames.com",
+	"CanContainContent": true,
+	"EnabledByDefault": true,
+	"Plugins": [
+		{
+			"Name": "LyraExampleContent",
+			"Enabled": true
+		},
+		{
+			"Name": "ShooterCore",
+			"Enabled": true
+		},
+		{
+			"Name": "GeometryScripting",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorScriptingUtilities",
+			"Enabled": true
+		}
+	]
+}

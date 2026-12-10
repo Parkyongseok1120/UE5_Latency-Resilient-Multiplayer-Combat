@@ -290,7 +290,9 @@ void UCharacterPresentationComponent::StartDeathRagdoll()
 	Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	Mesh->SetAllBodiesSimulatePhysics(true);
 	Mesh->SetSimulatePhysics(true);
-	Mesh->SetPhysicsLinearVelocity(InheritedVelocity);
+	// Every body keeps the run's momentum. Giving it to the root body alone (SetPhysicsLinearVelocity with
+	// NAME_None) yanked the pelvis away from a resting spine and snapped the lower back on deaths mid-run.
+	Mesh->SetAllPhysicsLinearVelocity(InheritedVelocity);
 	// NAME_None is the root body (the pelvis). Bone names differ per skeleton, e.g. Bip001Pelvis on Aemeath.
 	Mesh->AddImpulse((-Character->GetActorForwardVector() * 90.f + FVector(0.f, 0.f, 35.f)), NAME_None, true);
 	Mesh->WakeAllRigidBodies();

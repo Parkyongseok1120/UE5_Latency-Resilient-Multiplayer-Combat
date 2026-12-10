@@ -13,14 +13,20 @@
 #include "Animation/SkeletalMeshActor.h"
 #include "Character/TrueSyncCharacterLookAsset.h"
 #include "CombatCharacter.h"
+#include "CombatPlayerController.h"
+#include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Data/UCharacterDataAsset.h"
 #include "Data/UWeaponDataAsset.h"
 #include "EdGraph/EdGraph.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "K2Node_VariableGet.h"
+#include "Kismet/GameplayStatics.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "MeshUtilitiesCommon.h"
@@ -97,34 +103,57 @@ namespace CombatAemeathSetup
 		return !OutTransform.ContainsNaN();
 	}
 
-	// 제자리 이동 애니메이션의 이동 속도. 바닥에 닿은 발(더 낮은 발)이 뒤로 미끄러지는 수평 속도의 중앙값이다.
+	// 제자리 이동 애니메이션의 이동 속도. 발바닥이 바닥에 붙은 동안(발 높이가 그 발의 최저 높이에서 0.5cm 안)
+	// 발이 뒤로 미끄러지는 수평 속도의 중앙값이다. 더 낮은 발 전체로 재면 달리기는 두 발이 다 뜬 구간과 발뒤꿈치가
+	// 들리는 구간이 섞여 실제보다 훨씬 느리게 나온다(정면 달리기 257 대 402).
 	float EstimateLocomotionSpeed(const UAnimSequence* Sequence)
 	{
 		const double Length = Sequence->GetPlayLength();
-		constexpr int32 Steps = 60;
+		constexpr int32 Steps = 120;
 		TArray<float> Speeds;
-		FTransform PreviousLeft, PreviousRight;
-		for (int32 Step = 0; Step <= Steps; ++Step)
+		for (const FName Foot : {LeftFootBone, RightFootBone})
 		{
-			const double Time = Length * Step / Steps;
-			FTransform Left, Right;
-			if (!SampleComponentSpace(Sequence, LeftFootBone, Time, Left) ||
-				!SampleComponentSpace(Sequence, RightFootBone, Time, Right))
+			TArray<FVector> Path;
+			double Lowest = UE_BIG_NUMBER;
+			for (int32 Step = 0; Step <= Steps; ++Step)
 			{
-				return 0.f;
+				FTransform Transform;
+				if (!SampleComponentSpace(Sequence, Foot, Length * Step / Steps, Transform))
+				{
+					return 0.f;
+				}
+				Path.Add(Transform.GetLocation());
+				Lowest = FMath::Min(Lowest, Transform.GetLocation().Z);
 			}
-			if (Step > 0)
+			for (int32 Step = 1; Step <= Steps; ++Step)
 			{
-				const bool bLeftPlanted = Left.GetLocation().Z < Right.GetLocation().Z;
-				const FVector Delta = bLeftPlanted ? Left.GetLocation() - PreviousLeft.GetLocation()
-												   : Right.GetLocation() - PreviousRight.GetLocation();
-				Speeds.Add(static_cast<float>(Delta.Size2D() / (Length / Steps)));
+				if (Path[Step - 1].Z < Lowest + 0.5 && Path[Step].Z < Lowest + 0.5)
+				{
+					Speeds.Add(static_cast<float>(FVector::Dist2D(Path[Step], Path[Step - 1]) / (Length / Steps)));
+				}
 			}
-			PreviousLeft = Left;
-			PreviousRight = Right;
 		}
 		Speeds.Sort();
 		return Speeds.IsEmpty() ? 0.f : Speeds[Speeds.Num() / 2];
+	}
+
+	// 방향마다 달리기 클립이 실제로 지나가는 땅 속도. 뒤로 달리기는 같은 주기에 정면 달리기의 절반쯤만 간다.
+	bool MeasureRunSpeeds(TArray<FCombatDirectionalSpeed>& OutSpeeds)
+	{
+		OutSpeeds.Reset();
+		for (const FDirectionSample& Sample : Directions)
+		{
+			const UAnimSequence* Run = LoadAnimation(FString::Printf(TEXT("A_Aemeath_RifleRun_%s"), Sample.Suffix));
+			const float Speed = Run ? EstimateLocomotionSpeed(Run) : 0.f;
+			if (Speed < 10.f)
+			{
+				UE_LOG(LogCombatAemeath, Error, TEXT("달리기 %s 속도 측정값이 이상합니다: %.1f"), Sample.Suffix, Speed);
+				return false;
+			}
+			UE_LOG(LogCombatAemeath, Display, TEXT("달리기 %s(%.0f도) 땅 속도 %.1f cm/s"), Sample.Suffix, Sample.Direction, Speed);
+			OutSpeeds.Emplace(Sample.Direction, Speed);
+		}
+		return true;
 	}
 
 	FTransform ReferenceComponentSpace(const USkeletalMesh* Mesh, FName BoneName)
@@ -379,6 +408,40 @@ namespace CombatAemeathSetup
 		return bConnected;
 	}
 
+	// 달리기 샘플보다 빠른 이동은 보폭 늘리기와 재생 속도가 나눠 맡는다. 보폭은 이 다리로 늘린다.
+	// 기존 AnimBP에도 적용하며, 바뀐 것이 있을 때만 저장한다.
+	bool ConfigureLocomotionDefaults(UAnimBlueprint* Blueprint, const TArray<FCombatDirectionalSpeed>& RunSpeeds)
+	{
+		UCombatAnimInstance* Defaults = Blueprint->GeneratedClass->GetDefaultObject<UCombatAnimInstance>();
+		const auto SameSpeeds = [&]()
+		{
+			if (Defaults->RunSampleGroundSpeeds.Num() != RunSpeeds.Num())
+			{
+				return false;
+			}
+			for (int32 Index = 0; Index < RunSpeeds.Num(); ++Index)
+			{
+				if (!FMath::IsNearlyEqual(Defaults->RunSampleGroundSpeeds[Index].Direction, RunSpeeds[Index].Direction) ||
+					!FMath::IsNearlyEqual(Defaults->RunSampleGroundSpeeds[Index].Speed, RunSpeeds[Index].Speed, 0.05f))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		if (SameSpeeds() && Defaults->PelvisBone == TEXT("Bip001Pelvis") && Defaults->LeftFootBone == LeftFootBone &&
+			Defaults->RightFootBone == RightFootBone)
+		{
+			return false;
+		}
+		Defaults->Modify();
+		Defaults->RunSampleGroundSpeeds = RunSpeeds;
+		Defaults->PelvisBone = TEXT("Bip001Pelvis");
+		Defaults->LeftFootBone = LeftFootBone;
+		Defaults->RightFootBone = RightFootBone;
+		return true;
+	}
+
 	void ConfigureAnimDefaults(UAnimBlueprint* Blueprint, const FGripResult& Grip, float RunSpeed)
 	{
 		UCombatAnimInstance* Defaults = Blueprint->GeneratedClass->GetDefaultObject<UCombatAnimInstance>();
@@ -397,12 +460,17 @@ namespace CombatAemeathSetup
 	}
 
 	UClass* CreateAnimBlueprint(USkeleton* Skeleton, USkeletalMesh* Mesh, UBlendSpace* BlendSpace, const FGripResult& Grip,
-		float RunSpeed)
+		float RunSpeed, const TArray<FCombatDirectionalSpeed>& RunSpeeds)
 	{
 		const FString Name = TEXT("ABP_Aemeath_Rifle");
 		if (UAnimBlueprint* Existing = LoadExisting<UAnimBlueprint>(OutputFolder, Name))
 		{
 			UE_LOG(LogCombatAemeath, Display, TEXT("기존 AnimBP 사용: %s"), *Existing->GetPathName());
+			if (ConfigureLocomotionDefaults(Existing, RunSpeeds))
+			{
+				UE_LOG(LogCombatAemeath, Display, TEXT("기존 AnimBP의 방향별 달리기 속도와 다리 본을 갱신했습니다."));
+				SaveAsset(Existing);
+			}
 			return Existing->GeneratedClass;
 		}
 		UPackage* Package = CreatePackage(*(OutputFolder / Name));
@@ -417,6 +485,7 @@ namespace CombatAemeathSetup
 			return nullptr;
 		}
 		ConfigureAnimDefaults(Blueprint, Grip, RunSpeed);
+		ConfigureLocomotionDefaults(Blueprint, RunSpeeds);
 		SaveAsset(Blueprint);
 		return Blueprint->GeneratedClass;
 	}
@@ -564,6 +633,83 @@ namespace CombatAemeathSetup
 				}
 			}
 		}
+		return Poses;
+	}
+
+	// 게임에서 실제로 보이는 자세. 클립 자세 위에 조준 보정(척추 회전)과 왼손 IK가 더해지므로 클립만으로 맞춘
+	// 관절 한계 밖으로 나갈 수 있다. 사망 순간의 자세가 한계 밖이면 래그돌 첫 프레임에 솔버가 관절을 꺾어 넣는다.
+	// 빈 게임 월드에 캐릭터를 세우고 조준 피치를 훑으며 제자리와 여덟 방향 이동을 재생해, 본 로컬 트랜스폼을 모은다.
+	TArray<TArray<FTransform>> SampleGameplayPoses(UCharacterDataAsset* Data, const USkeletalMesh* Mesh)
+	{
+		TArray<TArray<FTransform>> Poses;
+		UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
+		GameInstance->InitializeStandalone();
+		UWorld* World = GameInstance->GetWorld();
+		const FURL URL(
+			nullptr, TEXT("/Engine/Maps/Entry?game=/Script/Latency_MultiCombat.CombatGameMode"), TRAVEL_Absolute);
+		World->SetGameMode(URL);
+		World->InitializeActorsForPlay(URL);
+		World->BeginPlay();
+
+		AActor* Floor = World->SpawnActor<AActor>();
+		UBoxComponent* FloorCollision = NewObject<UBoxComponent>(Floor);
+		Floor->SetRootComponent(FloorCollision);
+		FloorCollision->SetBoxExtent(FVector(10000.f, 10000.f, 50.f));
+		FloorCollision->SetCollisionProfileName(TEXT("BlockAll"));
+		FloorCollision->RegisterComponent();
+		Floor->SetActorLocation(FVector(0.f, 0.f, -50.f));
+
+		const FVector Start(0.f, 0.f, 100.f);
+		ACombatCharacter* Pawn = World->SpawnActorDeferred<ACombatCharacter>(
+			ACombatCharacter::StaticClass(), FTransform(Start), nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		Pawn->CharacterData = Data;
+		UGameplayStatics::FinishSpawningActor(Pawn, FTransform(Start));
+		ACombatPlayerController* Controller = World->SpawnActor<ACombatPlayerController>();
+		Controller->SetAsLocalPlayerController();
+		Controller->Possess(Pawn);
+		USkeletalMeshComponent* Body = Pawn->GetMesh();
+		Body->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+
+		if (Body->GetSkeletalMeshAsset() == Mesh)
+		{
+			const FVector2D Moves[] = {
+				{0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {-1.0, 1.0}, {-1.0, 0.0}, {-1.0, -1.0}, {0.0, -1.0}, {1.0, -1.0}};
+			for (float Pitch = -80.f; Pitch <= 80.f; Pitch += 20.f)
+			{
+				for (const FVector2D& Move : Moves)
+				{
+					Pawn->SetActorLocation(Start, false, nullptr, ETeleportType::TeleportPhysics);
+					Pawn->GetCharacterMovement()->StopMovementImmediately();
+					Controller->SetControlRotation(FRotator(Pitch, 0.f, 0.f));
+					const FVector Direction = FVector(Move, 0.0).GetSafeNormal();
+					// 60 FPS로 1.5초. 앞 0.5초는 조준 피치와 이동 속도가 자리 잡는 시간이라 버린다.
+					for (int32 Frame = 0; Frame < 90; ++Frame)
+					{
+						if (!Direction.IsZero())
+						{
+							Pawn->AddMovementInput(Direction, 1.f, true);
+						}
+						++GFrameCounter;
+						World->Tick(LEVELTICK_All, 1.f / 60.f);
+						if (Frame >= 30 && Frame % 2 == 0)
+						{
+							Poses.Add(Body->GetBoneSpaceTransforms());
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			UE_LOG(LogCombatAemeath, Error, TEXT("캐릭터 데이터의 메시가 %s가 아닙니다."), *Mesh->GetName());
+		}
+
+		World->EndPlay(EEndPlayReason::Quit);
+		GameInstance->Shutdown();
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+		UE_LOG(LogCombatAemeath, Display, TEXT("게임 자세 %d개를 모았습니다."), Poses.Num());
 		return Poses;
 	}
 
@@ -794,7 +940,7 @@ namespace CombatAemeathSetup
 	// 바디 모양은 그 본과 바디 없는 Biped 자식 본(트위스트, 손가락, 발가락, 쇄골)의 정점으로 잡는다.
 	// Biped가 아닌 본(머리카락, 치마, 장식, 무기 위치)은 바디도 만들지 않고 부모 바디 모양에도 섞지 않는다.
 	// 섞으면 긴 머리카락이 머리 캡슐을, 치마가 골반 캡슐을 부풀린다.
-	bool BuildPhysicsBodies(UPhysicsAsset* Asset, USkeletalMesh* Mesh, const UBlendSpace* Locomotion)
+	bool BuildPhysicsBodies(UPhysicsAsset* Asset, USkeletalMesh* Mesh, const TArray<TArray<FTransform>>& Poses)
 	{
 		const FReferenceSkeleton& Skeleton = Mesh->GetRefSkeleton();
 		TArray<int32> BodyBones;
@@ -811,7 +957,6 @@ namespace CombatAemeathSetup
 			RagdollBoneOf.Add(Bone, &Entry);
 		}
 		BodyBones.Sort(); // 레퍼런스 스켈레톤은 부모가 자식보다 앞이라, 부모 바디가 먼저 생긴다.
-		const TArray<TArray<FTransform>> Poses = SampleRagdollPoses(Mesh, Locomotion);
 		TArray<int32> KeepOut = BodyBones;
 		for (int32 Bone = 0; Bone < Skeleton.GetRawBoneNum(); ++Bone)
 		{
@@ -890,7 +1035,7 @@ namespace CombatAemeathSetup
 	// 사망 래그돌용 피직스 에셋을 만들어 메시에 지정한다. 메시에 이미 피직스 에셋이 있으면 그대로 둔다.
 	// bRebuild(-RebuildRagdoll)이면 이 커맨드릿이 만든 PA_Aemeath를 같은 자리에서 다시 만든다.
 	// 에디터에서 손본 값도 사라지므로 명시적으로 요청할 때만 한다.
-	bool CreatePhysicsAsset(USkeletalMesh* Mesh, const UBlendSpace* Locomotion, bool bRebuild)
+	bool CreatePhysicsAsset(USkeletalMesh* Mesh, const UBlendSpace* Locomotion, UCharacterDataAsset* Data, bool bRebuild)
 	{
 		const FString Name = TEXT("PA_Aemeath");
 		UPhysicsAsset* Asset = LoadExisting<UPhysicsAsset>(OutputFolder, Name);
@@ -902,6 +1047,13 @@ namespace CombatAemeathSetup
 			return true;
 		}
 		const bool bBuild = !Asset || bRebuild;
+		// 관절 한계를 맞출 자세. 게임 자세는 지금 피직스 에셋을 쓰는 캐릭터로 모으므로 바디를 지우기 전에 모은다.
+		TArray<TArray<FTransform>> Poses;
+		if (bBuild)
+		{
+			Poses = SampleRagdollPoses(Mesh, Locomotion);
+			Poses.Append(SampleGameplayPoses(Data, Mesh));
+		}
 		if (!Asset)
 		{
 			UPackage* Package = CreatePackage(*(OutputFolder / Name));
@@ -922,7 +1074,7 @@ namespace CombatAemeathSetup
 			Asset->CollisionDisableTable.Empty();
 			UE_LOG(LogCombatAemeath, Display, TEXT("%s를 다시 만듭니다."), *Name);
 		}
-		if (bBuild && (!BuildPhysicsBodies(Asset, Mesh, Locomotion) || !SaveAsset(Asset)))
+		if (bBuild && (!BuildPhysicsBodies(Asset, Mesh, Poses) || !SaveAsset(Asset)))
 		{
 			return false;
 		}
@@ -965,11 +1117,12 @@ int32 UCombatAemeathSetupCommandlet::Main(const FString& Params)
 	AddGripSocket(Skeleton, Grip);
 
 	FLocomotionSpeeds Speeds;
-	UBlendSpace* BlendSpace = CreateBlendSpace(Skeleton, Idle, Speeds);
-	UClass* AnimClass = BlendSpace ? CreateAnimBlueprint(Skeleton, Mesh, BlendSpace, Grip, Speeds.Run) : nullptr;
+	TArray<FCombatDirectionalSpeed> RunSpeeds;
+	UBlendSpace* BlendSpace = MeasureRunSpeeds(RunSpeeds) ? CreateBlendSpace(Skeleton, Idle, Speeds) : nullptr;
+	UClass* AnimClass = BlendSpace ? CreateAnimBlueprint(Skeleton, Mesh, BlendSpace, Grip, Speeds.Run, RunSpeeds) : nullptr;
 	UCharacterDataAsset* Data = AnimClass ? CreateCharacterData(Mannequin, Mesh, AnimClass) : nullptr;
 	if (!Data || !FitBodyToCapsule(Data, Mesh) ||
-		!CreatePhysicsAsset(Mesh, BlendSpace, FParse::Param(*Params, TEXT("RebuildRagdoll"))))
+		!CreatePhysicsAsset(Mesh, BlendSpace, Data, FParse::Param(*Params, TEXT("RebuildRagdoll"))))
 	{
 		return 1;
 	}

@@ -2,6 +2,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "CombatTestWorld.h"
 #include "Animation/CombatAnimInstance.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Character/TrueSyncCharacterShadingComponent.h"
 #include "CommonButtonBase.h"
 #include "CommonInputSettings.h"
@@ -10,15 +12,17 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/ListView.h"
 #include "Engine/DamageEvents.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/App.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "MVVMSubsystem.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
-#include "PhysicsEngine/SkeletalBodySetup.h"
-#include "UObject/Package.h"
 #include "UI/CombatUIConversionLibrary.h"
 #include "UI/CombatUISettings.h"
 #include "UI/ViewModels/CombatExperimentViewModel.h"
@@ -26,6 +30,7 @@
 #include "UI/ViewModels/CombatPlayerViewModel.h"
 #include "UI/Widgets/CombatActivatableWidget.h"
 #include "UI/Widgets/CombatRootLayout.h"
+#include "UnrealClient.h"
 #include "View/MVVMView.h"
 
 namespace CombatGeneratedContentTests
@@ -55,27 +60,50 @@ namespace CombatGeneratedContentTests
 		return View ? View->GetViewModel(Name).GetObject() : nullptr;
 	}
 
-	double AngleDegrees(const FQuat& Rotation)
-	{
-		const double Degrees = FMath::RadiansToDegrees(Rotation.GetAngle());
-		return Degrees > 180.0 ? 360.0 - Degrees : Degrees;
-	}
-
 	struct FRagdollJointSample
 	{
 		FName Joint;
-		double PoseSwing = 0.0; // 사망 직전 자세의 관절 각도. 관절 기준 프레임에서 잰 값.
+		// 사망 직전 자세의 관절 각도(도). 관절 프레임에서 Swing1은 Z축, Swing2는 Y축, Twist는 X축 회전이다.
+		double PoseSwing1 = 0.0;
+		double PoseSwing2 = 0.0;
 		double PoseTwist = 0.0;
-		double SwingLimit = 0.0;
-		double TwistLimit = 0.0;
-		double Snap = 0.0; // 래그돌 첫 두 물리 프레임 동안 관절이 돈 각도
-		double AnchorError = 0.0; // 사망 직전 자세에서 관절 위치가 피직스 에셋의 관절 위치와 어긋난 거리(cm)
-		FString Between; // 부모 바디 본과 자식 바디 본 사이의, 바디 없는 본
+		float Swing1Limit = 0.f;
+		float Swing2Limit = 0.f;
+		float TwistLimit = 0.f;
+		double Snap = 0.0; // 래그돌 첫 두 물리 프레임(1/30초) 동안 관절이 돈 각도(도)
+
+		bool IsInsideLimits(double Tolerance) const
+		{
+			const double Cone = FMath::Square(PoseSwing1 / FMath::Max(Swing1Limit + Tolerance, 1.0)) +
+				FMath::Square(PoseSwing2 / FMath::Max(Swing2Limit + Tolerance, 1.0));
+			return Cone <= 1.0 && FMath::Abs(PoseTwist) <= TwistLimit + Tolerance;
+		}
 	};
 
-	// 라이플 자세로 선 Aemeath를 죽이고, 래그돌 첫 두 프레임 동안 각 관절이 얼마나 튀는지 잰다.
-	TArray<FRagdollJointSample> MeasureRagdollStart(UCharacterDataAsset* Data, TFunctionRef<void(UPhysicsAsset*)> Edit,
-		double& OutPelvisDrop, TArray<FString>& OutTrace)
+	struct FRagdollStart
+	{
+		TArray<FRagdollJointSample> Joints;
+		double LowestFootBody = 0.0; // 사망 직전 발 바디 아랫면의 높이(cm). 바닥면이 0이다.
+		double PelvisDrop = 0.0;     // 사망 0.5초 뒤 골반이 내려간 거리(cm)
+		// 사망 2.5초 뒤 높이(cm). 3초에 리스폰되며 시체가 사라진다. 누웠으면 머리가 바닥 가까이 있다.
+		double RestPelvisHeight = 0.0;
+		double RestHeadHeight = 0.0;
+
+		double MaxSnap() const
+		{
+			double Max = 0.0;
+			for (const FRagdollJointSample& Joint : Joints)
+			{
+				Max = FMath::Max(Max, Joint.Snap);
+			}
+			return Max;
+		}
+	};
+
+	// Pitch로 조준한 채 서 있거나(bRunning이면 앞으로 달리는) Aemeath를 죽이고, 래그돌 첫 두 프레임 동안 각 관절이
+	// 얼마나 튀는지 잰다. 사망 자세가 관절 한계 밖이거나 바디가 바닥에 박혀 있으면, 솔버가 첫 프레임에 관절을
+	// 한계 안으로 잡아당긴다. 달리는 자세는 보폭 늘리기로 다리가 저작된 클립보다 더 벌어진다.
+	FRagdollStart MeasureRagdollStart(UCharacterDataAsset* Data, float Pitch, bool bRunning)
 	{
 		FFPSBaselineTestWorld Fixture;
 		AActor* Floor = Fixture.World->SpawnActor<AActor>();
@@ -96,15 +124,26 @@ namespace CombatGeneratedContentTests
 		PC->Possess(Pawn);
 		USkeletalMeshComponent* Mesh = Pawn->GetMesh();
 		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-		UPhysicsAsset* Asset = DuplicateObject(Mesh->GetPhysicsAsset(), GetTransientPackage());
-		Edit(Asset);
-		Asset->UpdateBodySetupIndexMap();
-		Asset->UpdateBoundsBodiesArray();
-		Mesh->SetPhysicsAsset(Asset, true);
-		PC->SetControlRotation(FRotator::ZeroRotator);
-		Fixture.Advance(0.4f);
+		PC->SetControlRotation(FRotator(Pitch, 0.f, 0.f));
+		Fixture.Advance(0.6f);
+		const auto Step = [&Fixture]()
+		{
+			++GFrameCounter;
+			Fixture.World->Tick(LEVELTICK_All, 1.f / 60.f);
+		};
+		// 게임처럼 60 FPS 프레임 몇 개를 지나 사망시킨다. 바디 속도도 이 프레임 간격으로 정해진다.
+		// 달리면 1초를 달려 최고 속도와 보폭이 자리 잡은 뒤에 죽인다.
+		for (int32 Frame = 0; Frame < (bRunning ? 60 : 3); ++Frame)
+		{
+			if (bRunning)
+			{
+				Pawn->AddMovementInput(FVector::ForwardVector);
+			}
+			Step();
+		}
 
-		TArray<FRagdollJointSample> Samples;
+		FRagdollStart Result;
+		const UPhysicsAsset* Asset = Mesh->GetPhysicsAsset();
 		TArray<FQuat> Before;
 		for (const UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
 		{
@@ -114,125 +153,183 @@ namespace CombatGeneratedContentTests
 			const FQuat Relative = (Parent * Joint.GetRefFrame(EConstraintFrame::Frame2).GetRotation()).Inverse() *
 				(Child * Joint.GetRefFrame(EConstraintFrame::Frame1).GetRotation());
 			FQuat Swing, Twist;
-			Relative.ToSwingTwist(FVector::ForwardVector, Swing, Twist);
-			FRagdollJointSample& Sample = Samples.AddDefaulted_GetRef();
-			Sample.Joint = Joint.ConstraintBone1;
-			Sample.PoseSwing = AngleDegrees(Swing);
-			Sample.PoseTwist = AngleDegrees(Twist);
-			Sample.SwingLimit = FMath::Max(Joint.GetAngularSwing1Limit(), Joint.GetAngularSwing2Limit());
-			Sample.TwistLimit = Joint.GetAngularTwistLimit();
-			const FTransform ChildTM = Mesh->GetBoneTransform(Mesh->GetBoneIndex(Joint.ConstraintBone1));
-			const FTransform ParentTM = Mesh->GetBoneTransform(Mesh->GetBoneIndex(Joint.ConstraintBone2));
-			Sample.AnchorError =
-				FVector::Distance(ParentTM.TransformPosition(Joint.GetRefFrame(EConstraintFrame::Frame2).GetLocation()),
-					ChildTM.TransformPosition(Joint.GetRefFrame(EConstraintFrame::Frame1).GetLocation()));
-			for (FName Bone = Mesh->GetParentBone(Joint.ConstraintBone1); !Bone.IsNone() && Bone != Joint.ConstraintBone2;
-				 Bone = Mesh->GetParentBone(Bone))
+			Relative.GetNormalized().ToSwingTwist(FVector::XAxisVector, Swing, Twist);
+			if (Swing.W < 0.0)
 			{
-				Sample.Between += Bone.ToString() + TEXT(" ");
+				Swing = Swing * -1.0;
 			}
+			FVector Axis;
+			double Angle;
+			Swing.ToAxisAndAngle(Axis, Angle);
+			FRagdollJointSample& Sample = Result.Joints.AddDefaulted_GetRef();
+			Sample.Joint = Joint.ConstraintBone1;
+			Sample.PoseSwing1 = FMath::RadiansToDegrees(Axis.Z * Angle);
+			Sample.PoseSwing2 = FMath::RadiansToDegrees(Axis.Y * Angle);
+			Sample.PoseTwist = FMath::RadiansToDegrees(FMath::UnwindRadians(Twist.GetTwistAngle(FVector::XAxisVector)));
+			Sample.Swing1Limit = Joint.GetAngularSwing1Limit();
+			Sample.Swing2Limit = Joint.GetAngularSwing2Limit();
+			Sample.TwistLimit = Joint.GetAngularTwistLimit();
 			Before.Add(Parent.Inverse() * Child);
+		}
+		Result.LowestFootBody = UE_BIG_NUMBER;
+		for (const TCHAR* Foot : {TEXT("Bip001LFoot"), TEXT("Bip001RFoot")})
+		{
+			if (const FBodyInstance* Body = Mesh->GetBodyInstance(Foot))
+			{
+				Result.LowestFootBody = FMath::Min(Result.LowestFootBody, Body->GetBodyBounds().Min.Z);
+			}
 		}
 		const double PelvisBefore = Mesh->GetBoneLocation(TEXT("Bip001Pelvis")).Z;
 
-		const auto Trace = [&](const TCHAR* When)
-		{
-			// 바디가 본과 얼마나 다른지, 바디끼리 잰 관절 각도가 사망 전 자세에서 얼마나 바뀌었는지.
-			const UCombatAnimInstance* Anim = Cast<UCombatAnimInstance>(Mesh->GetAnimInstance());
-			FString Line = FString::Printf(TEXT("%s: paused %d anim %s ikalpha %.2f aimpitch %.1f speed %.1f montage %d |"), When,
-				Mesh->bPauseAnims, Anim ? *Anim->GetClass()->GetName() : TEXT("none"), Anim ? Anim->LeftHandIKAlpha : -1.f,
-				Anim ? Anim->AimPitch : 0.f, Anim ? Anim->LocomotionSpeed : 0.f, Anim && Anim->IsAnyMontagePlaying());
-			for (int32 Index = 0; Index < Samples.Num(); ++Index)
-			{
-				const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
-				const FBodyInstance* ChildBody = Mesh->GetBodyInstance(Joint.ConstraintBone1);
-				const FBodyInstance* ParentBody = Mesh->GetBodyInstance(Joint.ConstraintBone2);
-				if (!ChildBody || !ParentBody)
-				{
-					Line += FString::Printf(TEXT(" %s(no body)"), *Joint.ConstraintBone1.ToString());
-					continue;
-				}
-				const FQuat ChildQ = ChildBody->GetUnrealWorldTransform().GetRotation();
-				const FQuat BodyJoint = ParentBody->GetUnrealWorldTransform().GetRotation().Inverse() * ChildQ;
-				Line += FString::Printf(TEXT(" %s spin %.0f deg/s body-bone %.0f joint %.0f sim %d;"),
-					*Joint.ConstraintBone1.ToString().Replace(TEXT("Bip001"), TEXT("")),
-					FMath::RadiansToDegrees(ChildBody->GetUnrealWorldAngularVelocityInRadians().Size()),
-					FMath::RadiansToDegrees(ChildQ.AngularDistance(Mesh->GetBoneQuaternion(Joint.ConstraintBone1))),
-					FMath::RadiansToDegrees(Before[Index].AngularDistance(BodyJoint)),
-					Mesh->IsSimulatingPhysics(Joint.ConstraintBone1));
-			}
-			OutTrace.Add(Line);
-		};
-		// 살아 있는 동안의 프레임 간 관절 변화. 정지 자세라면 거의 0이어야 한다.
-		for (int32 Frame = 0; Frame < 4; ++Frame)
-		{
-			TArray<FQuat> Previous;
-			for (const UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
-			{
-				const FConstraintInstance& Joint = Template->DefaultInstance;
-				Previous.Add(Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() *
-					Mesh->GetBoneQuaternion(Joint.ConstraintBone1));
-			}
-			++GFrameCounter;
-			Fixture.World->Tick(LEVELTICK_All, Frame < 2 ? 0.05f : 1.f / 60.f);
-			FString Line = FString::Printf(TEXT("alive frame %d dt %.3f (bodies %d):"), Frame, Frame < 2 ? 0.05f : 1.f / 60.f, Mesh->Bodies.Num());
-			for (const TCHAR* Bone : {TEXT("Bip001LUpperArm"), TEXT("Bip001LForearm"), TEXT("Bip001LHand"), TEXT("Bip001RForearm")})
-			{
-				if (const FBodyInstance* Body = Mesh->GetBodyInstance(Bone))
-				{
-					Line += FString::Printf(TEXT(" [%s body-bone %.0f spin %.0f]"), Bone + 6,
-						FMath::RadiansToDegrees(Body->GetUnrealWorldTransform().GetRotation().AngularDistance(Mesh->GetBoneQuaternion(Bone))),
-						FMath::RadiansToDegrees(Body->GetUnrealWorldAngularVelocityInRadians().Size()));
-				}
-			}
-			for (int32 Index = 0; Index < Previous.Num(); ++Index)
-			{
-				const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
-				const double Change = FMath::RadiansToDegrees(Previous[Index].AngularDistance(
-					Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() * Mesh->GetBoneQuaternion(Joint.ConstraintBone1)));
-				if (Change > 1.0)
-				{
-					Line += FString::Printf(TEXT(" %s %.1f;"), *Joint.ConstraintBone1.ToString().Replace(TEXT("Bip001"), TEXT("")), Change);
-				}
-			}
-			OutTrace.Add(Line);
-		}
-		for (int32 Index = 0; Index < Before.Num(); ++Index)
-		{
-			const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
-			Before[Index] = Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() * Mesh->GetBoneQuaternion(Joint.ConstraintBone1);
-		}
-		for (const TCHAR* Bone : {TEXT("Bip001LFoot"), TEXT("Bip001RFoot"), TEXT("Bip001LCalf")})
-		{
-			if (const FBodyInstance* Body = Mesh->GetBodyInstance(Bone))
-			{
-				OutTrace.Add(FString::Printf(TEXT("%s body bottom %.1f cm above the floor, bone %.1f cm"), Bone,
-					Body->GetBodyBounds().Min.Z, Mesh->GetBoneLocation(Bone).Z));
-			}
-		}
-		const bool bUsesEdited = Mesh->GetPhysicsAsset() == Asset;
 		Pawn->TakeDamage(1000.f, FDamageEvent(), nullptr, nullptr);
-		OutTrace.Add(FString::Printf(TEXT("edited asset in use %d->%d, bodies %d, constraints %d, first joint linear %d swing %d"),
-			bUsesEdited, Mesh->GetPhysicsAsset() == Asset, Mesh->Bodies.Num(), Mesh->Constraints.Num(),
-			Mesh->Constraints.Num() ? int32(Mesh->Constraints[0]->GetLinearXMotion()) : -1,
-			Mesh->Constraints.Num() ? int32(Mesh->Constraints[0]->GetAngularSwing1Motion()) : -1));
-		Trace(TEXT("death"));
-		for (int32 Frame = 0; Frame < 2; ++Frame)
-		{
-			++GFrameCounter;
-			Fixture.World->Tick(LEVELTICK_All, 1.f / 60.f);
-			Trace(Frame == 0 ? TEXT("frame1") : TEXT("frame2"));
-		}
-		for (int32 Index = 0; Index < Samples.Num(); ++Index)
+		Step();
+		Step();
+		for (int32 Index = 0; Index < Result.Joints.Num(); ++Index)
 		{
 			const FConstraintInstance& Joint = Asset->ConstraintSetup[Index]->DefaultInstance;
 			const FQuat After =
 				Mesh->GetBoneQuaternion(Joint.ConstraintBone2).Inverse() * Mesh->GetBoneQuaternion(Joint.ConstraintBone1);
-			Samples[Index].Snap = FMath::RadiansToDegrees(Before[Index].AngularDistance(After));
+			Result.Joints[Index].Snap = FMath::RadiansToDegrees(Before[Index].AngularDistance(After));
+		}
+		for (int32 Frame = 0; Frame < 30; ++Frame)
+		{
+			Step();
+		}
+		Result.PelvisDrop = PelvisBefore - Mesh->GetBoneLocation(TEXT("Bip001Pelvis")).Z;
+		for (int32 Frame = 0; Frame < 120; ++Frame)
+		{
+			Step();
+		}
+		Result.RestPelvisHeight = Mesh->GetBoneLocation(TEXT("Bip001Pelvis")).Z;
+		Result.RestHeadHeight = Mesh->GetBoneLocation(TEXT("Bip001Head")).Z;
+		return Result;
+	}
+
+	struct FRunMeasure
+	{
+		FName PelvisBone;
+		FName LeftFootBone;
+		float ReferenceSpeed = 0.f;  // 달리기 샘플 속도(메시 단위 cm/s)
+		double Speed = 0.0;          // 캡슐 수평 속도(cm/s)
+		float LocomotionSpeed = 0.f; // 블렌드 입력(메시 단위 cm/s)
+		float PlayRate = 1.f;
+		float StrideScale = 1.f;
+		double StepsPerSecond = 0.0;  // 더 낮은 발이 바뀌는 횟수. 다리 주기가 빠를수록 크다.
+		double PlantedSlide = 0.0;    // 발바닥이 바닥에 붙은 동안 발목이 수평으로 미끄러지는 속도의 중앙값(cm/s)
+		double LowestFoot = 0.0;      // 발목 뼈 높이의 최솟값(cm). 바닥면이 0이다.
+		double MeanPelvis = 0.0;      // 골반 뼈 높이 평균(cm)
+		double MaxPlayRateStep = 0.0; // 출발부터 한 프레임(1/60초) 사이 재생 속도 변화의 최댓값
+		double MaxBlendSpeedStep = 0.0; // 같은 구간에서 블렌드 입력 속도 변화의 최댓값(메시 단위 cm/s)
+	};
+
+	// 서 있던 Aemeath가 60 FPS로 2초 동안 Input 방향으로 달린다. 뒤 1초가 등속 구간이다.
+	// bLegacy는 이 수정 전의 동작이다: 모든 방향의 달리기 샘플을 LocomotionReferenceSpeed로 보고 재생 속도만 올리며,
+	// 블렌드 입력이 속도를 바로 따른다.
+	FRunMeasure MeasureRun(UCharacterDataAsset* Data, const FVector& Input, bool bLegacy)
+	{
+		FFPSBaselineTestWorld Fixture;
+		AActor* Floor = Fixture.World->SpawnActor<AActor>();
+		UBoxComponent* FloorCollision = NewObject<UBoxComponent>(Floor);
+		Floor->SetRootComponent(FloorCollision);
+		FloorCollision->SetBoxExtent(FVector(10000.f, 10000.f, 50.f));
+		FloorCollision->SetCollisionProfileName(TEXT("BlockAll"));
+		FloorCollision->RegisterComponent();
+		Floor->SetActorLocation(FVector(0.f, 0.f, -50.f));
+
+		ACombatCharacter* Pawn = Fixture.World->SpawnActorDeferred<ACombatCharacter>(
+			ACombatCharacter::StaticClass(), FTransform(FVector(0.f, 0.f, 100.f)));
+		Pawn->CharacterData = Data;
+		UGameplayStatics::FinishSpawningActor(Pawn, Pawn->GetActorTransform());
+		ACombatPlayerController* PC = Fixture.World->SpawnActor<ACombatPlayerController>();
+		PC->SetAsLocalPlayerController();
+		PC->GetPlayerState<ACombatPlayerState>()->SetTeam(ETeamSide::Red);
+		PC->Possess(Pawn);
+		USkeletalMeshComponent* Mesh = Pawn->GetMesh();
+		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		UCombatAnimInstance* Anim = Cast<UCombatAnimInstance>(Mesh->GetAnimInstance());
+		FRunMeasure Result;
+		if (!Anim)
+		{
+			return Result;
+		}
+		Result.PelvisBone = Anim->PelvisBone;
+		Result.LeftFootBone = Anim->LeftFootBone;
+		Result.ReferenceSpeed = Anim->LocomotionReferenceSpeed;
+		if (bLegacy)
+		{
+			Anim->RunSampleGroundSpeeds.Reset();
+			Anim->MaxStrideScale = 1.f;
+			Anim->LocomotionInterpolationSpeed = 0.f;
 		}
 		Fixture.Advance(0.5f);
-		OutPelvisDrop = PelvisBefore - Mesh->GetBoneLocation(TEXT("Bip001Pelvis")).Z;
-		return Samples;
+
+		constexpr float FrameTime = 1.f / 60.f;
+		const FName Feet[] = {TEXT("Bip001LFoot"), TEXT("Bip001RFoot")};
+		struct FFrame
+		{
+			FVector Feet[2];
+			double Pelvis = 0.0;
+		};
+		TArray<FFrame> Steady;
+		float LastRate = Anim->LocomotionPlayRate;
+		float LastSpeed = Anim->LocomotionSpeed;
+		for (int32 Frame = 0; Frame < 120; ++Frame)
+		{
+			Pawn->AddMovementInput(Input);
+			++GFrameCounter;
+			Fixture.World->Tick(LEVELTICK_All, FrameTime);
+			Mesh->GetBoneSpaceTransforms();
+			Result.MaxPlayRateStep = FMath::Max(Result.MaxPlayRateStep, FMath::Abs(Anim->LocomotionPlayRate - LastRate));
+			Result.MaxBlendSpeedStep = FMath::Max(Result.MaxBlendSpeedStep, FMath::Abs(Anim->LocomotionSpeed - LastSpeed));
+			LastRate = Anim->LocomotionPlayRate;
+			LastSpeed = Anim->LocomotionSpeed;
+			if (Frame >= 60)
+			{
+				FFrame& Sample = Steady.AddDefaulted_GetRef();
+				for (int32 Side = 0; Side < 2; ++Side)
+				{
+					Sample.Feet[Side] = Mesh->GetBoneLocation(Feet[Side]);
+				}
+				Sample.Pelvis = Mesh->GetBoneLocation(Result.PelvisBone).Z;
+			}
+		}
+		Result.Speed = Pawn->GetVelocity().Size2D();
+		Result.LocomotionSpeed = Anim->LocomotionSpeed;
+		Result.PlayRate = Anim->LocomotionPlayRate;
+		Result.StrideScale = Anim->StrideScale;
+
+		double Lowest[2] = {UE_BIG_NUMBER, UE_BIG_NUMBER};
+		double PelvisSum = 0.0;
+		for (const FFrame& Sample : Steady)
+		{
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				Lowest[Side] = FMath::Min(Lowest[Side], Sample.Feet[Side].Z);
+			}
+			PelvisSum += Sample.Pelvis;
+		}
+		Result.LowestFoot = FMath::Min(Lowest[0], Lowest[1]);
+		Result.MeanPelvis = PelvisSum / FMath::Max(Steady.Num(), 1);
+		// 발목이 자기 최저 높이에서 1cm 안이면 발바닥이 바닥에 붙은 것으로 본다. 달리기는 두 발이 다 뜨는 구간이
+		// 있고, 발뒤꿈치가 들리는 동안에는 발목이 발끝을 축으로 돌아 움직이므로 그 구간은 뺀다.
+		TArray<double> Slides;
+		int32 Switches = 0;
+		for (int32 Index = 1; Index < Steady.Num(); ++Index)
+		{
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				if (Steady[Index].Feet[Side].Z < Lowest[Side] + 1.0 && Steady[Index - 1].Feet[Side].Z < Lowest[Side] + 1.0)
+				{
+					Slides.Add(FVector::Dist2D(Steady[Index].Feet[Side], Steady[Index - 1].Feet[Side]) / FrameTime);
+				}
+			}
+			Switches += (Steady[Index].Feet[0].Z < Steady[Index].Feet[1].Z) !=
+				(Steady[Index - 1].Feet[0].Z < Steady[Index - 1].Feet[1].Z);
+		}
+		Slides.Sort();
+		Result.PlantedSlide = Slides.IsEmpty() ? UE_BIG_NUMBER : Slides[Slides.Num() / 2];
+		Result.StepsPerSecond = Switches / FMath::Max((Steady.Num() - 1) * FrameTime, UE_KINDA_SMALL_NUMBER);
+		return Result;
 	}
 }
 
@@ -475,138 +572,253 @@ bool FCombatAemeathRagdollStartTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	const auto MaxSnap = [](const TArray<FRagdollJointSample>& Samples)
+	struct FDeathCase
 	{
-		double Max = 0.0;
-		for (const FRagdollJointSample& Sample : Samples)
-		{
-			Max = FMath::Max(Max, Sample.Snap);
-		}
-		return Max;
+		float Pitch;
+		bool bRunning;
 	};
-	double Drop = 0.0;
-	TArray<FString> Trace;
-	const TArray<FRagdollJointSample> Current = MeasureRagdollStart(Data, [](UPhysicsAsset*) {}, Drop, Trace);
-	for (const FString& Line : Trace)
+	for (const FDeathCase Case : {FDeathCase{0.f, false}, FDeathCase{60.f, false}, FDeathCase{-60.f, false}, FDeathCase{0.f, true}})
 	{
-		AddInfo(Line);
+		const FString Label = FString::Printf(TEXT("pitch %.0f%s"), Case.Pitch, Case.bRunning ? TEXT(" running") : TEXT(""));
+		const FRagdollStart Start = MeasureRagdollStart(Data, Case.Pitch, Case.bRunning);
+		for (const FRagdollJointSample& Joint : Start.Joints)
+		{
+			if (Case.Pitch == 0.f)
+			{
+				AddInfo(FString::Printf(TEXT("%s %s pose swing %.0f/%.0f, %.0f/%.0f twist %.0f/%.0f, snap %.1f deg"), *Label,
+					*Joint.Joint.ToString(), Joint.PoseSwing1, Joint.Swing1Limit, Joint.PoseSwing2, Joint.Swing2Limit,
+					Joint.PoseTwist, Joint.TwistLimit, Joint.Snap));
+			}
+			TestTrue(FString::Printf(TEXT("%s starts inside its joint limits at %s"), *Joint.Joint.ToString(), *Label),
+				Joint.IsInsideLimits(1.0));
+		}
+		AddInfo(FString::Printf(TEXT("%s: max snap %.1f deg, foot bodies %.1f cm above the floor, pelvis dropped %.1f cm, ")
+			TEXT("at rest pelvis %.1f cm head %.1f cm"),
+			*Label, Start.MaxSnap(), Start.LowestFootBody, Start.PelvisDrop, Start.RestPelvisHeight, Start.RestHeadHeight));
+		TestTrue(FString::Printf(TEXT("No joint jumps over 15 deg in the first ragdoll frames at %s"), *Label),
+			Start.MaxSnap() < 15.0);
+		TestTrue(FString::Printf(TEXT("Foot bodies start above the floor at %s"), *Label), Start.LowestFootBody > -1.0);
+		TestTrue(FString::Printf(TEXT("The body collapses at %s"), *Label), Start.PelvisDrop > 10.0);
 	}
-	for (const FRagdollJointSample& Sample : Current)
+	return true;
+}
+// 이동 속도 600cm/s에서 Aemeath 달리기 클립을 얼마나 빠르게 돌리는지 본다. 수정 전에는 정면 달리기 클립의 땅 속도를
+// 공중 구간까지 섞어 257(실제 402)로 잡고 모든 방향을 같은 속도로 봐서, 정면 달리기를 두 배로 돌렸다. 다리가 필요보다
+// 1.5배 빨리 움직이고 디딘 발은 뒤로 미끄러졌다. 이제 방향마다 클립의 실제 땅 속도에 맞추고, 그보다 빠른 만큼은
+// 보폭 늘리기와 재생 속도가 나눠 맡는다. 수정 전 동작과 나란히 재서 다리 주기, 발 미끄러짐, 출발할 때의 변화를 비교한다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatAemeathLocomotionTest, "LatencyCombat.Animation.AemeathLocomotion",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCombatAemeathLocomotionTest::RunTest(const FString& Parameters)
+{
+	using namespace CombatGeneratedContentTests;
+	UCharacterDataAsset* Data =
+		LoadObject<UCharacterDataAsset>(nullptr, TEXT("/Game/Data/DA_Character_Aemeath.DA_Character_Aemeath"));
+	if (!TestNotNull(TEXT("Aemeath character data exists"), Data))
 	{
-		AddInfo(FString::Printf(TEXT("%s pose swing %.0f/%.0f twist %.0f/%.0f, anchor off %.1f cm, snap %.1f deg, via [%s]"),
-			*Sample.Joint.ToString(), Sample.PoseSwing, Sample.SwingLimit, Sample.PoseTwist, Sample.TwistLimit,
-			Sample.AnchorError, Sample.Snap, *Sample.Between));
+		return false;
 	}
-	AddInfo(FString::Printf(TEXT("Current: max snap %.1f deg, pelvis dropped %.1f cm in 0.5 s"), MaxSnap(Current), Drop));
-
-	const TArray<FRagdollJointSample> AnimationOnly = MeasureRagdollStart(Data,
-		[](UPhysicsAsset* Asset)
-		{
-			for (USkeletalBodySetup* Body : Asset->SkeletalBodySetups)
-			{
-				Body->PhysicsType = PhysType_Kinematic;
-			}
-		},
-		Drop, Trace);
-	AddInfo(Trace.Last(3));
-	AddInfo(FString::Printf(TEXT("Bodies kept kinematic (animation only): max snap %.1f deg"), MaxSnap(AnimationOnly)));
-	for (const FRagdollJointSample& Sample : AnimationOnly)
+	const auto Report = [this](const FString& Name, const FRunMeasure& M)
 	{
-		AddInfo(FString::Printf(TEXT("  animation-only %s snap %.1f deg"), *Sample.Joint.ToString(), Sample.Snap));
-	}
+		AddInfo(FString::Printf(TEXT("%s: speed %.0f cm/s, blend %.1f, play rate %.2f, stride %.2f, %.2f steps/s, ")
+			TEXT("planted foot slide %.1f cm/s, lowest ankle %.1f cm, pelvis %.1f cm, max per-frame step: play rate %.3f blend %.1f"),
+			*Name, M.Speed, M.LocomotionSpeed, M.PlayRate, M.StrideScale, M.StepsPerSecond, M.PlantedSlide, M.LowestFoot,
+			M.MeanPelvis, M.MaxPlayRateStep, M.MaxBlendSpeedStep));
+	};
+	const FRunMeasure Before = MeasureRun(Data, FVector::ForwardVector, true);
+	const FRunMeasure After = MeasureRun(Data, FVector::ForwardVector, false);
+	Report(TEXT("Forward, before"), Before);
+	Report(TEXT("Forward, now"), After);
+	TestEqual(TEXT("Stride warping drops the Aemeath pelvis"), After.PelvisBone, FName(TEXT("Bip001Pelvis")));
+	TestEqual(TEXT("Stride warping moves the Aemeath feet"), After.LeftFootBone, FName(TEXT("Bip001LFoot")));
+	TestTrue(TEXT("Aemeath runs at full speed"), After.Speed > 550.0);
+	TestTrue(TEXT("The old setup doubled the run cycle"), Before.PlayRate > 1.8f);
+	TestTrue(TEXT("The forward run cycle plays at most 1.3x"), After.PlayRate < 1.3f);
+	TestTrue(TEXT("The legs step at most 70% as often as before"), After.StepsPerSecond < Before.StepsPerSecond * 0.7);
+	TestTrue(TEXT("Flat feet stay planted running forward"), After.PlantedSlide < 60.0);
+	TestTrue(TEXT("Flat feet slide far less than before"), After.PlantedSlide < Before.PlantedSlide * 0.3);
+	TestTrue(TEXT("Feet still reach the floor"), FMath::Abs(After.LowestFoot - Before.LowestFoot) < 2.0);
+	TestTrue(TEXT("Play rate rises without per-frame jumps"), After.MaxPlayRateStep < 0.03);
 
-	const TArray<FRagdollJointSample> FreeLinear = MeasureRagdollStart(Data,
-		[](UPhysicsAsset* Asset)
-		{
-			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
-			{
-				Template->DefaultInstance.SetLinearXMotion(LCM_Free);
-				Template->DefaultInstance.SetLinearYMotion(LCM_Free);
-				Template->DefaultInstance.SetLinearZMotion(LCM_Free);
-				Template->SetDefaultProfile(Template->DefaultInstance);
-			}
-		},
-		Drop, Trace);
-	AddInfo(Trace.Last(3));
-	AddInfo(FString::Printf(TEXT("Joints free to separate: max snap %.1f deg"), MaxSnap(FreeLinear)));
-
-	const TArray<FRagdollJointSample> FreeAngular = MeasureRagdollStart(Data,
-		[](UPhysicsAsset* Asset)
-		{
-			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
-			{
-				Template->DefaultInstance.SetAngularSwing1Motion(ACM_Free);
-				Template->DefaultInstance.SetAngularSwing2Motion(ACM_Free);
-				Template->DefaultInstance.SetAngularTwistMotion(ACM_Free);
-				Template->SetDefaultProfile(Template->DefaultInstance);
-			}
-		},
-		Drop, Trace);
-	AddInfo(Trace.Last(3));
-	AddInfo(FString::Printf(TEXT("No joint angle limits: max snap %.1f deg"), MaxSnap(FreeAngular)));
-	for (const FRagdollJointSample& Sample : FreeAngular)
+	// 옆·뒤 달리기 클립은 정면보다 느리다. 그만큼 더 늘려 맞추되, 발은 바닥에 붙고 바닥에 닿아야 한다.
+	for (const TPair<FVector, const TCHAR*> Move : {TPair<FVector, const TCHAR*>(FVector::RightVector, TEXT("Right")),
+			 TPair<FVector, const TCHAR*>(FVector::BackwardVector, TEXT("Back"))})
 	{
-		AddInfo(FString::Printf(TEXT("  free-angle %s snap %.1f deg"), *Sample.Joint.ToString(), Sample.Snap));
+		const FRunMeasure Other = MeasureRun(Data, Move.Key, false);
+		Report(Move.Value, Other);
+		TestTrue(FString::Printf(TEXT("%s run keeps flat feet planted"), Move.Value), Other.PlantedSlide < 80.0);
+		TestTrue(FString::Printf(TEXT("%s run feet still reach the floor"), Move.Value),
+			FMath::Abs(Other.LowestFoot - Before.LowestFoot) < 2.0);
+		TestTrue(FString::Printf(TEXT("%s run cycle stays under double speed"), Move.Value), Other.PlayRate < 1.8f);
 	}
-	const TArray<FRagdollJointSample> FreeAngularNoCollision = MeasureRagdollStart(Data,
-		[](UPhysicsAsset* Asset)
+	return true;
+}
+// 실제 렌더링하는 -game 실행에서 Aemeath가 맵 위쪽의 빈 바닥을 정면·오른쪽·뒤로 달리는 모습을 따라가며 찍는다.
+// 보폭 늘리기와 다리 IK가 무릎을 꺾거나 발을 띄우지 않는지 눈으로 보는 용도다. ForwardBefore는 수정 전 설정이다.
+// 실행: UnrealEditor.exe Latency_MultiCombat.uproject /Game/Level/FPSBaseline -game -windowed -ResX=1280 -ResY=720
+//       -UseFixedTimeStep -FPS=60 "-ExecCmds=Automation RunTests LatencyCombat.Presentation.RenderedLocomotion;Quit"
+//       "-TestExit=Automation Test Queue Empty"
+// 화면: Saved/CombatPresentation/Locomotion/<동작>_<번호>.png, 게임 시간 0.05초 간격. 에디터·nullrhi 실행에서는 아무것도 하지 않는다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatRenderedLocomotionTest, "LatencyCombat.Presentation.RenderedLocomotion",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FCombatRenderedLocomotionTest::RunTest(const FString& Parameters)
+{
+	if (GIsEditor || !FApp::CanEverRender())
+	{
+		AddInfo(TEXT("렌더링하는 -game 실행에서만 동작합니다."));
+		return true;
+	}
+	struct FMove
+	{
+		const TCHAR* Name;
+		FVector Start;        // 바닥 가운데 기준 출발점. 달리는 캐릭터는 늘 +X를 본다.
+		FVector Input;        // 월드 이동 방향
+		FVector CameraOffset; // 캐릭터 기준 카메라 위치
+		float CameraYaw;      // 캐릭터 기준 카메라 방향
+		bool bLegacy;
+	};
+	struct FState
+	{
+		TArray<FMove> Moves;
+		int32 MoveIndex = 0;
+		int32 Stage = 0; // 0 바닥과 카메라, 1 달릴 캐릭터, 2 도움닫기 1초, 3 촬영, 4 마지막 파일 쓰기 대기
+		int32 Frames = 0;
+		int32 Shots = 0;
+		double WallStart = 0.0;
+		double WallDone = 0.0;
+		TWeakObjectPtr<ACombatCharacter> Runner;
+		TWeakObjectPtr<ACameraActor> Camera;
+		const FVector Origin = FVector(0.f, 0.f, 20000.f);
+		const FString Directory = FPaths::ProjectSavedDir() / TEXT("CombatPresentation/Locomotion");
+	};
+	const TSharedRef<FState> State = MakeShared<FState>();
+	State->Moves = {
+		{TEXT("ForwardBefore"), FVector(-1500.f, 0.f, 0.f), FVector::ForwardVector, FVector(0.f, -420.f, 20.f), 90.f, true},
+		{TEXT("Forward"), FVector(-1500.f, 0.f, 0.f), FVector::ForwardVector, FVector(0.f, -420.f, 20.f), 90.f, false},
+		{TEXT("Right"), FVector(0.f, -1500.f, 0.f), FVector::RightVector, FVector(420.f, 0.f, 20.f), 180.f, false},
+		{TEXT("Back"), FVector(1500.f, 0.f, 0.f), FVector::BackwardVector, FVector(0.f, -420.f, 20.f), 90.f, false},
+	};
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State]()
+	{
+		const double Wall = FPlatformTime::Seconds();
+		State->WallStart = State->WallStart > 0.0 ? State->WallStart : Wall;
+		if (Wall - State->WallStart > 120.0)
 		{
-			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
-			{
-				Template->DefaultInstance.SetAngularSwing1Motion(ACM_Free);
-				Template->DefaultInstance.SetAngularSwing2Motion(ACM_Free);
-				Template->DefaultInstance.SetAngularTwistMotion(ACM_Free);
-				Template->SetDefaultProfile(Template->DefaultInstance);
-			}
-			for (int32 A = 0; A < Asset->SkeletalBodySetups.Num(); ++A)
-			{
-				for (int32 B = A + 1; B < Asset->SkeletalBodySetups.Num(); ++B)
-				{
-					Asset->DisableCollision(A, B);
-				}
-			}
-		},
-		Drop, Trace);
-	AddInfo(FString::Printf(TEXT("No angle limits, no body-body collision: max snap %.1f deg"), MaxSnap(FreeAngularNoCollision)));
-
-	const TArray<FRagdollJointSample> NoSelfCollision = MeasureRagdollStart(Data,
-		[](UPhysicsAsset* Asset)
+			AddError(TEXT("달리기 장면을 다 찍기 전에 시간이 지났습니다."));
+			return true;
+		}
+		UWorld* World = nullptr;
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
 		{
-			for (int32 A = 0; A < Asset->SkeletalBodySetups.Num(); ++A)
-			{
-				for (int32 B = A + 1; B < Asset->SkeletalBodySetups.Num(); ++B)
-				{
-					Asset->DisableCollision(A, B);
-				}
-			}
-		},
-		Drop, Trace);
-	AddInfo(FString::Printf(TEXT("No body-body collision: max snap %.1f deg"), MaxSnap(NoSelfCollision)));
-
-	const TArray<FRagdollJointSample> Loose = MeasureRagdollStart(Data,
-		[](UPhysicsAsset* Asset)
+			World = Context.WorldType == EWorldType::Game && Context.World() && Context.World()->HasBegunPlay()
+				? Context.World() : World;
+		}
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (!PC || !PC->GetPawn())
 		{
-			for (UPhysicsConstraintTemplate* Template : Asset->ConstraintSetup)
+			return false;
+		}
+		if (State->Stage == 4)
+		{
+			// 마지막 장면이 렌더링되고 파일로 써진 뒤에 치운다.
+			if (Wall - State->WallDone < 1.5)
 			{
-				Template->DefaultInstance.SetLinearXMotion(LCM_Free);
-				Template->DefaultInstance.SetLinearYMotion(LCM_Free);
-				Template->DefaultInstance.SetLinearZMotion(LCM_Free);
-				Template->DefaultInstance.SetAngularSwing1Motion(ACM_Free);
-				Template->DefaultInstance.SetAngularSwing2Motion(ACM_Free);
-				Template->DefaultInstance.SetAngularTwistMotion(ACM_Free);
-				Template->SetDefaultProfile(Template->DefaultInstance);
+				return false;
 			}
-			for (int32 A = 0; A < Asset->SkeletalBodySetups.Num(); ++A)
+			if (ACombatCharacter* Runner = State->Runner.Get())
 			{
-				for (int32 B = A + 1; B < Asset->SkeletalBodySetups.Num(); ++B)
-				{
-					Asset->DisableCollision(A, B);
-				}
+				Runner->Destroy();
 			}
-		},
-		Drop, Trace);
-	AddInfo(Trace.Last(3));
-	AddInfo(FString::Printf(TEXT("No joints or self-collision at all: max snap %.1f deg"), MaxSnap(Loose)));
+			PC->SetViewTargetWithBlend(PC->GetPawn(), 0.f);
+			return true;
+		}
+		if (State->Stage == 0)
+		{
+			AStaticMeshActor* Floor = World->SpawnActor<AStaticMeshActor>(State->Origin - FVector(0.f, 0.f, 10.f), FRotator::ZeroRotator);
+			UStaticMeshComponent* FloorMesh = Floor->GetStaticMeshComponent();
+			FloorMesh->SetMobility(EComponentMobility::Movable);
+			FloorMesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+			FloorMesh->SetWorldScale3D(FVector(60.f, 60.f, 0.2f));
+			FloorMesh->SetCollisionProfileName(TEXT("BlockAll"));
+			ACameraActor* Camera = World->SpawnActor<ACameraActor>();
+			Camera->GetCameraComponent()->SetFieldOfView(50.f);
+			Camera->GetCameraComponent()->bConstrainAspectRatio = false;
+			State->Camera = Camera;
+			State->Stage = 1;
+			return false;
+		}
+		const FMove& Move = State->Moves[State->MoveIndex];
+		if (State->Stage == 1)
+		{
+			if (ACombatCharacter* Previous = State->Runner.Get())
+			{
+				Previous->Destroy();
+			}
+			const FTransform Spawn(FRotator::ZeroRotator, State->Origin + Move.Start + FVector(0.f, 0.f, 100.f));
+			ACombatCharacter* Runner = World->SpawnActorDeferred<ACombatCharacter>(ACombatCharacter::StaticClass(), Spawn,
+				nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+			Runner->CharacterData =
+				LoadObject<UCharacterDataAsset>(nullptr, TEXT("/Game/Data/DA_Character_Aemeath.DA_Character_Aemeath"));
+			Runner->GetCharacterMovement()->bRunPhysicsWithNoController = true;
+			UGameplayStatics::FinishSpawningActor(Runner, Spawn);
+			Runner->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+			UCombatAnimInstance* Anim = Cast<UCombatAnimInstance>(Runner->GetMesh()->GetAnimInstance());
+			if (Anim && Move.bLegacy)
+			{
+				Anim->RunSampleGroundSpeeds.Reset();
+				Anim->MaxStrideScale = 1.f;
+				Anim->LocomotionInterpolationSpeed = 0.f;
+			}
+			ACameraActor* Camera = State->Camera.Get();
+			Camera->AttachToActor(Runner, FAttachmentTransformRules::KeepRelativeTransform);
+			Camera->SetActorRelativeLocation(Move.CameraOffset);
+			Camera->SetActorRelativeRotation(FRotator(-4.f, Move.CameraYaw, 0.f));
+			PC->SetViewTargetWithBlend(Camera, 0.f);
+			State->Runner = Runner;
+			State->Stage = 2;
+			State->Frames = 0;
+			State->Shots = 0;
+			return false;
+		}
+		ACombatCharacter* Runner = State->Runner.Get();
+		if (!Runner)
+		{
+			AddError(TEXT("달리는 캐릭터가 사라졌습니다."));
+			return true;
+		}
+		Runner->SetActorRotation(FRotator::ZeroRotator);
+		Runner->AddMovementInput(Move.Input);
+		++State->Frames;
+		// -UseFixedTimeStep -FPS=60이면 60프레임이 1초, 3프레임이 0.05초다.
+		if (State->Stage == 2)
+		{
+			State->Stage = State->Frames >= 60 ? 3 : 2;
+			State->Frames = State->Stage == 3 ? 0 : State->Frames;
+			return false;
+		}
+		if (State->Frames % 3 != 1)
+		{
+			return false;
+		}
+		FScreenshotRequest::RequestScreenshot(
+			State->Directory / FString::Printf(TEXT("%s_%02d.png"), Move.Name, State->Shots), false, false);
+		if (++State->Shots < 16)
+		{
+			return false;
+		}
+		if (const UCombatAnimInstance* Anim = Cast<UCombatAnimInstance>(Runner->GetMesh()->GetAnimInstance()))
+		{
+			AddInfo(FString::Printf(TEXT("%s: speed %.0f cm/s, play rate %.2f, stride %.2f"), Move.Name,
+				Runner->GetVelocity().Size2D(), Anim->LocomotionPlayRate, Anim->StrideScale));
+		}
+		if (++State->MoveIndex < State->Moves.Num())
+		{
+			State->Stage = 1;
+			return false;
+		}
+		State->Stage = 4;
+		State->WallDone = Wall;
+		return false;
+	}));
 	return true;
 }
 #endif

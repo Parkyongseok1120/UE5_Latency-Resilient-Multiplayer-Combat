@@ -41,10 +41,8 @@ void UCombatInputDataAsset::CreateDefaultMappings()
 	Reload = CreateAction(this, TEXT("Reload"), EInputActionValueType::Boolean);
 	ADS = CreateAction(this, TEXT("ADS"), EInputActionValueType::Boolean);
 	FireMode = CreateAction(this, TEXT("FireMode"), EInputActionValueType::Boolean);
-	// Preserve the project's previous mouse-axis sensitivity using an Enhanced Input modifier.
-	UInputModifierScalar* LookScale = NewObject<UInputModifierScalar>(this);
-	LookScale->Scalar = FVector(0.07f, 0.07f, 1.f);
-	Look->Modifiers.Add(LookScale);
+	// Look has no scalar of its own: the engine already scales raw mouse counts by the MouseX/MouseY AxisConfig
+	// sensitivity (0.07, DefaultInput.ini), so one count turns the view 0.07 degrees before the player's setting.
 	MapAxis(MappingContext, Move, EKeys::W, true, false);
 	MapAxis(MappingContext, Move, EKeys::S, true, true);
 	MapAxis(MappingContext, Move, EKeys::D, false, false);

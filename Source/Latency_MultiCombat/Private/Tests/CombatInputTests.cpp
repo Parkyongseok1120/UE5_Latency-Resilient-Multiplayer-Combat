@@ -27,8 +27,9 @@ bool FCombatDefaultInputTest::RunTest(const FString& Parameters)
 		{EKeys::S, Data->Move, FVector2D(0.f, -1.f)},
 		{EKeys::D, Data->Move, FVector2D(1.f, 0.f)},
 		{EKeys::A, Data->Move, FVector2D(-1.f, 0.f)},
-		{EKeys::MouseX, Data->Look, FVector2D(0.07f, 0.f)},
-		{EKeys::MouseY, Data->Look, FVector2D(0.f, 0.07f)},
+		// The engine's AxisConfig already scales mouse counts, so the mapping must not scale them again.
+		{EKeys::MouseX, Data->Look, FVector2D(1.f, 0.f)},
+		{EKeys::MouseY, Data->Look, FVector2D(0.f, 1.f)},
 	};
 	for (const FExpectedAxis& Axis : Expected)
 	{

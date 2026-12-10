@@ -26,6 +26,12 @@ public:
 	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
 
 protected:
+	virtual UWidget* NativeGetDesiredFocusTarget() const override;
+
+	// 활성화될 때 게임패드/키보드 포커스를 받을 위젯(보통 첫 버튼). WBP에서 이 이름으로 둔다.
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> DefaultFocusWidget;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	ECombatWidgetInputMode InputMode = ECombatWidgetInputMode::Game;
 

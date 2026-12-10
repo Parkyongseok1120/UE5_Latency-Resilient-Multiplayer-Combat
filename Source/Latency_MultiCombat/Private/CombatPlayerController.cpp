@@ -1,5 +1,7 @@
 #include "CombatPlayerController.h"
 #include "CombatHUD.h"
+#include "CombatSessionSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "Data/CombatExperimentPresetsDataAsset.h"
 #include "Components/CombatTelemetryComponent.h"
 #include "Components/CombatFeedbackComponent.h"
@@ -41,6 +43,8 @@ void ACombatPlayerController::SetupInputComponent()
 	if (InputComponent)
 	{
 		InputComponent->BindKey(EKeys::Tab, IE_Pressed, this, &ACombatPlayerController::ToggleExperimentPanel);
+		InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ACombatPlayerController::OpenGameMenu);
+		InputComponent->BindKey(EKeys::Gamepad_Special_Right, IE_Pressed, this, &ACombatPlayerController::OpenGameMenu);
 	}
 	if (InputComponent && ACombatGameState::SupportsLiveExperiments())
 	{
@@ -145,7 +149,30 @@ void ACombatPlayerController::ReleaseCombatInput()
 
 bool ACombatPlayerController::IsCombatInputBlockedByUI() const
 {
-	return bShowMouseCursor || IsExperimentControlsOpen();
+	return bShowMouseCursor || IsExperimentControlsOpen() || IsGameMenuOpen();
+}
+
+void ACombatPlayerController::OpenGameMenu()
+{
+	if (ACombatHUD* CombatHUD = IsLocalController() ? GetCombatHUD() : nullptr)
+	{
+		CombatHUD->SetGameMenuOpen(true);
+	}
+}
+
+bool ACombatPlayerController::IsGameMenuOpen() const
+{
+	const ACombatHUD* CombatHUD = GetCombatHUD();
+	return CombatHUD && CombatHUD->IsGameMenuOpen();
+}
+
+void ACombatPlayerController::ClientReturnToMainMenuWithTextReason_Implementation(const FText& ReturnReason)
+{
+	if (UCombatSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCombatSessionSubsystem>() : nullptr)
+	{
+		Session->ReportFailure(ReturnReason);
+	}
+	Super::ClientReturnToMainMenuWithTextReason_Implementation(ReturnReason);
 }
 
 void ACombatPlayerController::ToggleExperimentRewind()

@@ -1,6 +1,11 @@
 #include "UI/Widgets/CombatActivatableWidget.h"
 #include "Input/UIActionBindingHandle.h"
 
+UWidget* UCombatActivatableWidget::NativeGetDesiredFocusTarget() const
+{
+	return DefaultFocusWidget ? DefaultFocusWidget.Get() : Super::NativeGetDesiredFocusTarget();
+}
+
 TOptional<FUIInputConfig> UCombatActivatableWidget::GetDesiredInputConfig() const
 {
 	switch (InputMode)

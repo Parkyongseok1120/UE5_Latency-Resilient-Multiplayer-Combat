@@ -2,6 +2,7 @@
 #include "GameFramework/PlayerController.h"
 #include "CombatCharacter.h"
 #include "CombatPlayerController.h"
+#include "CombatUserSettings.h"
 #include "CombatWeapon.h"
 #include "Components/WeaponFireComponent.h"
 #include "Components/WeaponAmmoComponent.h"
@@ -115,7 +116,8 @@ void UCombatInputComponent::Look(const FInputActionValue& Value)
 {
 	if (ACombatCharacter* Character = GetCharacter())
 	{
-		const FVector2D Axis = Value.Get<FVector2D>();
+		// 엔진 마우스 축 배율(AxisConfig 0.07, 1카운트 = 0.07도)에 이 컴퓨터의 마우스 감도 설정(설정 화면)을 곱한다.
+		const FVector2D Axis = Value.Get<FVector2D>() * UCombatUserSettings::Get().GetMouseSensitivity();
 		Character->AddControllerYawInput(Axis.X);
 		Character->AddControllerPitchInput(Axis.Y);
 	}

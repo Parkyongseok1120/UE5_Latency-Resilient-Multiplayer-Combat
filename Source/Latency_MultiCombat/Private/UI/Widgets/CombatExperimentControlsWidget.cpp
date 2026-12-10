@@ -32,11 +32,6 @@ bool UCombatExperimentControlsWidget::NativeOnHandleBackAction()
 	return true;
 }
 
-UWidget* UCombatExperimentControlsWidget::NativeGetDesiredFocusTarget() const
-{
-	return DefaultFocusWidget ? DefaultFocusWidget.Get() : Super::NativeGetDesiredFocusTarget();
-}
-
 FReply UCombatExperimentControlsWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
 	if (CloseKeys.Contains(InKeyEvent.GetKey()))

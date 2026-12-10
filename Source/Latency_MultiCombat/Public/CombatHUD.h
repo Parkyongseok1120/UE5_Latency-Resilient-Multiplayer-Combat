@@ -8,6 +8,7 @@ class ACombatCharacter;
 class ACombatGameState;
 class ACombatPlayerState;
 class UCombatActivatableWidget;
+class UCommonActivatableWidget;
 class UCombatExperimentPresetsDataAsset;
 class UCombatExperimentViewModel;
 class UCombatMatchViewModel;
@@ -20,7 +21,8 @@ class UWeaponFireComponent;
 
 // 로컬 플레이어의 UI 바인더(MVVM의 Binder). 그리지 않는다.
 // 1) ViewModel을 만들고 소유한다. 2) 모델(복제 상태)의 변경 알림을 구독해 ViewModel에 반영한다.
-// 3) Project Settings > Combat UI에 지정된 WBP를 레이어에 올린다. 배치·스타일·바인딩은 전부 WBP 담당.
+// 3) Project Settings > Combat UI에 지정된 WBP를 UCombatUIManagerSubsystem의 레이어에 올린다.
+//    루트 레이아웃은 UI 매니저가 가진다. 배치·스타일·바인딩은 전부 WBP 담당.
 UCLASS()
 class LATENCY_MULTICOMBAT_API ACombatHUD : public AHUD
 {
@@ -44,13 +46,16 @@ public:
 	UCombatExperimentViewModel* GetExperimentViewModel() const { return ExperimentViewModel; }
 	UCombatTelemetryViewModel* GetTelemetryViewModel() const { return TelemetryViewModel; }
 	const UCombatExperimentPresetsDataAsset* GetExperimentPresets() const { return ExperimentPresets; }
-	UCombatRootLayout* GetRootLayout() const { return RootLayout; }
+	UCombatRootLayout* GetRootLayout() const;
 
 	void SetTelemetryPanelOpen(bool bOpen);
 	bool IsTelemetryPanelOpen() const;
 	void SetExperimentControlsOpen(bool bOpen);
 	bool IsExperimentControlsOpen() const;
 	void HandleExperimentControlsActivated(bool bActive);
+	// Esc 게임 메뉴. 열 때 사격 입력을 놓고, 닫기는 위젯의 뒤로 키·계속하기 버튼으로도 된다.
+	void SetGameMenuOpen(bool bOpen);
+	bool IsGameMenuOpen() const;
 	// 바인딩 대상(PlayerState·Pawn·무기·GameState)이 바뀌었는지 확인하고 측정값 VM을 갱신한다. 타이머로 호출된다.
 	void RefreshViewModels();
 
@@ -85,10 +90,12 @@ private:
 	TObjectPtr<const UCombatExperimentPresetsDataAsset> ExperimentPresets;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UCombatRootLayout> RootLayout;
-	UPROPERTY(Transient)
 	TSubclassOf<UCombatActivatableWidget> ExperimentControlsClass;
 	TWeakObjectPtr<UCombatActivatableWidget> ExperimentControlsWidget;
+	TWeakObjectPtr<UCommonActivatableWidget> GameHUDWidget;
+	TWeakObjectPtr<UCommonActivatableWidget> GameMenuWidget;
+	// 게임 메뉴 WBP를 비동기로 읽는 중이면 true. 그 사이 Esc를 다시 눌러도 두 번 열지 않는다.
+	bool bGameMenuLoading = false;
 
 	TWeakObjectPtr<ACombatGameState> BoundGameState;
 	TWeakObjectPtr<ACombatPlayerState> BoundPlayerState;

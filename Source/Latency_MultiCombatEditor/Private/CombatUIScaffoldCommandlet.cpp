@@ -13,6 +13,7 @@
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/EditableTextBox.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
@@ -21,6 +22,7 @@
 #include "Components/OverlaySlot.h"
 #include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
+#include "Components/Slider.h"
 #include "Components/Spacer.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -45,12 +47,17 @@
 #include "UI/CombatViewModelResolver.h"
 #include "UI/ViewModels/CombatExperimentViewModel.h"
 #include "UI/ViewModels/CombatMatchViewModel.h"
+#include "UI/ViewModels/CombatMenuViewModel.h"
+#include "CombatUserSettings.h"
 #include "UI/ViewModels/CombatPlayerViewModel.h"
 #include "UI/ViewModels/CombatTelemetryViewModel.h"
 #include "UI/Widgets/CombatActivatableWidget.h"
 #include "UI/Widgets/CombatButton.h"
+#include "UI/Widgets/CombatConfirmationDialog.h"
 #include "UI/Widgets/CombatExperimentControlsWidget.h"
 #include "UI/Widgets/CombatListEntryWidget.h"
+#include "UI/Widgets/CombatMenuScreenWidgets.h"
+#include "UI/Widgets/CombatOptionsWidget.h"
 #include "UI/Widgets/CombatRootLayout.h"
 #include "UI/Widgets/CombatTelemetryGraphWidget.h"
 
@@ -410,6 +417,8 @@ namespace CombatUIScaffold
 
 	struct FFoundation
 	{
+		UFont* Font = nullptr;
+		TSubclassOf<UCommonTextStyle> Title;
 		TSubclassOf<UCommonTextStyle> Heading;
 		TSubclassOf<UCommonTextStyle> Body;
 		TSubclassOf<UCommonTextStyle> Caption;
@@ -562,6 +571,8 @@ namespace CombatUIScaffold
 	{
 		FFoundation Foundation;
 		UFont* Font = CreateFontFamily();
+		Foundation.Font = Font;
+		Foundation.Title = CreateTextStyle(TEXT("TS_Combat_Title"), Font, TEXT("Bold"), 40.f, Palette::Text, true);
 		Foundation.Heading = CreateTextStyle(TEXT("TS_Combat_Heading"), Font, TEXT("Bold"), 17.f, Palette::Accent, true);
 		Foundation.Body = CreateTextStyle(TEXT("TS_Combat_Body"), Font, TEXT("Regular"), 15.f, Palette::Text, true);
 		Foundation.Caption = CreateTextStyle(TEXT("TS_Combat_Caption"), Font, TEXT("Regular"), 12.f, Palette::Muted, true);
@@ -1082,6 +1093,268 @@ namespace CombatUIScaffold
 			SaveAsset(Blueprint);
 		}
 	}
+
+	// ---------------------------------------------------------------------------------------------
+	// 메뉴 화면(메인 메뉴·게임 메뉴·확인 창)
+
+	// 화면 전체를 덮는 반투명 배경. 뒤의 게임 화면을 어둡게 해 메뉴에 시선을 모은다.
+	UBorder* Shade(FTreeBuilder& Tree, const TCHAR* Name, float Opacity)
+	{
+		UBorder* Border = Tree.Add<UBorder>(Name);
+		Border->SetBrush(MakeRoundedBrush(FLinearColor(0.f, 0.f, 0.f, Opacity), 0.f));
+		return Border;
+	}
+
+	// BindWidget으로 C++에 묶이는 위젯은 생성 클래스의 변수여야 한다.
+	template <typename T>
+	T* Bound(T* Widget)
+	{
+		Widget->bIsVariable = true;
+		return Widget;
+	}
+
+	UOverlaySlot* AddCentered(UOverlay* Overlay, UWidget* Widget)
+	{
+		UOverlaySlot* Slot = Overlay->AddChildToOverlay(Widget);
+		Slot->SetHorizontalAlignment(HAlign_Center);
+		Slot->SetVerticalAlignment(VAlign_Center);
+		return Slot;
+	}
+
+	UOverlaySlot* AddFilled(UOverlay* Overlay, UWidget* Widget)
+	{
+		UOverlaySlot* Slot = Overlay->AddChildToOverlay(Widget);
+		Slot->SetHorizontalAlignment(HAlign_Fill);
+		Slot->SetVerticalAlignment(VAlign_Fill);
+		return Slot;
+	}
+
+	void CreateConfirmationDialog(const FFoundation& Style)
+	{
+		bool bCreated = false;
+		UWidgetBlueprint* Blueprint = CreateOrLoadWidgetBlueprint(
+			UCombatConfirmationDialog::StaticClass(), MenusFolder, TEXT("WBP_ConfirmationDialog"), bCreated);
+		if (!bCreated)
+		{
+			return;
+		}
+		FTreeBuilder Tree(Blueprint);
+		UOverlay* Root = Tree.Add<UOverlay>(TEXT("Root"));
+		Tree.SetRoot(Root);
+		AddFilled(Root, Shade(Tree, TEXT("Shade"), 0.6f));
+		UBorder* Panel = Tree.Panel(TEXT("Panel_Dialog"), 20.f);
+		AddCentered(Root, Sized(Tree, TEXT("Box_Dialog"), Panel, 460.f, 0.f));
+		UVerticalBox* Column = Tree.Add<UVerticalBox>(TEXT("Column_Dialog"));
+		Panel->SetContent(Column);
+		AddRow(Column, Bound(Tree.Text(TEXT("Text_Title"), Style.Heading, LOCTEXT("DialogTitle", "확인"))), 0.f);
+		UCommonTextBlock* Body = Bound(Tree.Text(TEXT("Text_Body"), Style.Body, FText::GetEmpty()));
+		Body->SetAutoWrapText(true);
+		AddRow(Column, Body, 12.f);
+		UHorizontalBox* Buttons = Tree.Add<UHorizontalBox>(TEXT("Row_Buttons"));
+		AddColumn(Buttons, Tree.Add<USpacer>(TEXT("Spacer_Buttons")), 0.f, true);
+		AddColumn(Buttons, Sized(Tree, TEXT("Box_Cancel"),
+			Bound(Tree.Button(TEXT("Btn_Cancel"), Style.Button, LOCTEXT("DialogCancel", "취소"))), 110.f, 38.f), 0.f);
+		AddColumn(Buttons, Sized(Tree, TEXT("Box_Confirm"),
+			Bound(Tree.Button(TEXT("Btn_Confirm"), Style.Button, LOCTEXT("DialogConfirm", "확인"))), 110.f, 38.f), 8.f);
+		AddRow(Column, Buttons, 20.f);
+		if (CompileBlueprint(Blueprint))
+		{
+			SaveAsset(Blueprint);
+		}
+	}
+
+	void CreateMainMenu(const FFoundation& Style)
+	{
+		bool bCreated = false;
+		UWidgetBlueprint* Blueprint =
+			CreateOrLoadWidgetBlueprint(UCombatMainMenuWidget::StaticClass(), MenusFolder, TEXT("WBP_MainMenu"), bCreated);
+		if (!bCreated)
+		{
+			return;
+		}
+		FTreeBuilder Tree(Blueprint);
+		UCanvasPanel* Canvas = Tree.Add<UCanvasPanel>(TEXT("Canvas"));
+		Tree.SetRoot(Canvas);
+		// 왼쪽 띠만 어둡게 해서 오른쪽의 배경 캐릭터는 그대로 보이게 한다.
+		UCanvasPanelSlot* ShadeSlot = Canvas->AddChildToCanvas(Shade(Tree, TEXT("Shade_Left"), 0.5f));
+		ShadeSlot->SetAnchors(FAnchors(0.f, 0.f, 0.f, 1.f));
+		ShadeSlot->SetOffsets(FMargin(0.f, 0.f, 560.f, 0.f));
+
+		UVerticalBox* Column = Tree.Add<UVerticalBox>(TEXT("Column_Menu"));
+		PlaceOnCanvas(Canvas, Column, FVector2D(0.f, 0.5f), FVector2D(0.f, 0.5f), FVector2D(96.f, 0.f));
+		AddRow(Column, Tree.Text(TEXT("Text_GameTitle"), Style.Title, LOCTEXT("GameTitle", "LATENCY COMBAT")), 0.f);
+		AddRow(Column, Tree.Text(TEXT("Caption_Subtitle"), Style.Caption, LOCTEXT("Subtitle", "지연 보정 멀티플레이 전투 실험")), 2.f);
+
+		const float MenuWidth = 340.f;
+		AddRow(Column, Sized(Tree, TEXT("Box_Host"),
+			Tree.Button(TEXT("DefaultFocusWidget"), Style.Button, LOCTEXT("Host", "게임 호스트")), MenuWidth, 46.f), 40.f)
+			->SetHorizontalAlignment(HAlign_Left);
+		AddRow(Column, Tree.Text(TEXT("Caption_Address"), Style.Caption, LOCTEXT("AddressLabel", "서버 주소 (host 또는 host:port)")), 20.f);
+
+		UEditableTextBox* Address = Bound(Tree.Add<UEditableTextBox>(TEXT("Input_Address")));
+		FEditableTextBoxStyle AddressStyle = Address->GetWidgetStyle();
+		AddressStyle.SetFont(FSlateFontInfo(Style.Font, 14, TEXT("Regular")))
+			.SetBackgroundImageNormal(MakeRoundedBrush(Palette::ButtonNormal))
+			.SetBackgroundImageHovered(MakeRoundedBrush(Palette::ButtonHovered))
+			.SetBackgroundImageFocused(MakeRoundedBrush(Palette::ButtonHovered))
+			.SetBackgroundImageReadOnly(MakeRoundedBrush(Palette::ButtonDisabled))
+			.SetForegroundColor(FSlateColor(Palette::Text))
+			.SetFocusedForegroundColor(FSlateColor(Palette::Text))
+			.SetPadding(FMargin(10.f, 8.f));
+		Address->SetWidgetStyle(AddressStyle);
+		Address->SetHintText(LOCTEXT("AddressHint", "127.0.0.1:7777"));
+		UHorizontalBox* JoinRow = Tree.Add<UHorizontalBox>(TEXT("Row_Join"));
+		AddColumn(JoinRow, Sized(Tree, TEXT("Box_Address"), Address, MenuWidth - 108.f, 40.f), 0.f);
+		AddColumn(JoinRow, Sized(Tree, TEXT("Box_Join"),
+			Tree.Button(TEXT("Btn_Join"), Style.Button, LOCTEXT("Join", "참가")), 100.f, 40.f), 8.f);
+		AddRow(Column, JoinRow, 6.f)->SetHorizontalAlignment(HAlign_Left);
+
+		AddRow(Column, Sized(Tree, TEXT("Box_Options"),
+			Tree.Button(TEXT("Btn_Options"), Style.Button, LOCTEXT("Options", "설정")), MenuWidth, 46.f), 28.f)
+			->SetHorizontalAlignment(HAlign_Left);
+		AddRow(Column, Sized(Tree, TEXT("Box_Quit"),
+			Tree.Button(TEXT("Btn_Quit"), Style.Button, LOCTEXT("Quit", "종료")), MenuWidth, 46.f), 8.f)
+			->SetHorizontalAlignment(HAlign_Left);
+		UCommonTextBlock* Status = Tree.Text(TEXT("Text_Status"), Style.Body, FText::GetEmpty());
+		Status->SetColorAndOpacity(FSlateColor(Palette::Warning));
+		Status->SetAutoWrapText(true);
+		AddRow(Column, Sized(Tree, TEXT("Box_Status"), Status, MenuWidth, 0.f), 18.f)->SetHorizontalAlignment(HAlign_Left);
+
+		PlaceOnCanvas(Canvas, Tree.Text(TEXT("Caption_Keys"), Style.Caption, LOCTEXT("MenuKeys", "Enter 확인 · Esc 종료")),
+			FVector2D(0.f, 1.f), FVector2D(0.f, 1.f), FVector2D(96.f, -40.f));
+
+		FViewBuilder View(Blueprint);
+		const FGuid Menu = View.AddResolvedViewModel(UCombatMenuViewModel::StaticClass(), TEXT("Menu"));
+		View.OnClicked(TEXT("DefaultFocusWidget"), Menu, TEXT("HostGame"));
+		View.OnClicked(TEXT("Btn_Join"), Menu, TEXT("JoinGame"));
+		View.OnClicked(TEXT("Btn_Options"), Menu, TEXT("OpenOptions"));
+		View.OnClicked(TEXT("Btn_Quit"), Menu, TEXT("RequestQuit"));
+		View.Bind(Menu, TEXT("bCanHost"), TEXT("DefaultFocusWidget"), TEXT("bIsEnabled"));
+		View.Bind(Menu, TEXT("bCanJoin"), TEXT("Btn_Join"), TEXT("bIsEnabled"));
+		View.Bind(Menu, TEXT("StatusText"), TEXT("Text_Status"), TEXT("Text"));
+		View.Bind(Menu, TEXT("StatusText"), TEXT("Text_Status"), TEXT("Visibility"), Conversion(TEXT("VisibleIfNotEmpty")));
+		if (CompileBlueprint(Blueprint))
+		{
+			SaveAsset(Blueprint);
+		}
+	}
+
+	void CreateGameMenu(const FFoundation& Style)
+	{
+		bool bCreated = false;
+		UWidgetBlueprint* Blueprint =
+			CreateOrLoadWidgetBlueprint(UCombatGameMenuWidget::StaticClass(), MenusFolder, TEXT("WBP_GameMenu"), bCreated);
+		if (!bCreated)
+		{
+			return;
+		}
+		FTreeBuilder Tree(Blueprint);
+		UOverlay* Root = Tree.Add<UOverlay>(TEXT("Root"));
+		Tree.SetRoot(Root);
+		AddFilled(Root, Shade(Tree, TEXT("Shade"), 0.55f));
+		UBorder* Panel = Tree.Panel(TEXT("Panel_Menu"), 20.f);
+		AddCentered(Root, Sized(Tree, TEXT("Box_Menu"), Panel, 380.f, 0.f));
+		UVerticalBox* Column = Tree.Add<UVerticalBox>(TEXT("Column_Menu"));
+		Panel->SetContent(Column);
+		AddRow(Column, Tree.Text(TEXT("Heading_Menu"), Style.Heading, LOCTEXT("GameMenuHeading", "메뉴")), 0.f);
+		UCommonTextBlock* Note =
+			Tree.Text(TEXT("Caption_Note"), Style.Caption, LOCTEXT("GameMenuNote", "멀티플레이 중에는 메뉴를 열어도 매치가 멈추지 않습니다."));
+		Note->SetAutoWrapText(true);
+		AddRow(Column, Note, 4.f);
+		auto MenuButton = [&](const TCHAR* Name, const TCHAR* BoxName, const FText& Label, float Top)
+		{ AddRow(Column, Sized(Tree, BoxName, Tree.Button(Name, Style.Button, Label), 0.f, 44.f), Top); };
+		MenuButton(TEXT("DefaultFocusWidget"), TEXT("Box_Resume"), LOCTEXT("Resume", "계속하기"), 20.f);
+		MenuButton(TEXT("Btn_Options"), TEXT("Box_Options"), LOCTEXT("Options", "설정"), 8.f);
+		MenuButton(TEXT("Btn_MainMenu"), TEXT("Box_MainMenu"), LOCTEXT("ToMainMenu", "메인 메뉴로"), 8.f);
+		MenuButton(TEXT("Btn_Quit"), TEXT("Box_Quit"), LOCTEXT("QuitGame", "게임 종료"), 8.f);
+
+		FViewBuilder View(Blueprint);
+		const FGuid Menu = View.AddResolvedViewModel(UCombatMenuViewModel::StaticClass(), TEXT("Menu"));
+		View.OnClicked(TEXT("DefaultFocusWidget"), Menu, TEXT("ResumeGame"));
+		View.OnClicked(TEXT("Btn_Options"), Menu, TEXT("OpenOptions"));
+		View.OnClicked(TEXT("Btn_MainMenu"), Menu, TEXT("RequestReturnToMainMenu"));
+		View.OnClicked(TEXT("Btn_Quit"), Menu, TEXT("RequestQuit"));
+		if (CompileBlueprint(Blueprint))
+		{
+			SaveAsset(Blueprint);
+		}
+	}
+
+	// 설정 화면. 메인 메뉴와 게임 메뉴 위에 같은 모양으로 뜬다.
+	void CreateOptions(const FFoundation& Style)
+	{
+		bool bCreated = false;
+		UWidgetBlueprint* Blueprint =
+			CreateOrLoadWidgetBlueprint(UCombatOptionsWidget::StaticClass(), MenusFolder, TEXT("WBP_Options"), bCreated);
+		if (!bCreated)
+		{
+			return;
+		}
+		FTreeBuilder Tree(Blueprint);
+		UOverlay* Root = Tree.Add<UOverlay>(TEXT("Root"));
+		Tree.SetRoot(Root);
+		AddFilled(Root, Shade(Tree, TEXT("Shade"), 0.6f));
+		// 게임 메뉴 위에 뜨므로 불투명하게, 게임 메뉴 패널(폭 380)보다 넓고 높게 만들어 완전히 덮는다.
+		UBorder* Panel = Tree.Panel(TEXT("Panel_Options"), 20.f);
+		FSlateBrush PanelBrush = MakeOutlinedPanelBrush();
+		PanelBrush.TintColor = FSlateColor(FLinearColor(Palette::Panel.R, Palette::Panel.G, Palette::Panel.B, 1.f));
+		Panel->SetBrush(PanelBrush);
+		USizeBox* PanelBox = Sized(Tree, TEXT("Box_Options"), Panel, 460.f, 0.f);
+		PanelBox->SetMinDesiredHeight(380.f);
+		AddCentered(Root, PanelBox);
+		UVerticalBox* Column = Tree.Add<UVerticalBox>(TEXT("Column_Options"));
+		Panel->SetContent(Column);
+		AddRow(Column, Tree.Text(TEXT("Heading_Options"), Style.Heading, LOCTEXT("OptionsHeading", "설정")), 0.f);
+		AddRow(Column, Tree.Text(TEXT("Caption_Controls"), Style.Caption, LOCTEXT("OptionsControls", "조작")), 16.f);
+
+		UHorizontalBox* SensitivityRow = Tree.Add<UHorizontalBox>(TEXT("Row_MouseSensitivity"));
+		AddColumn(SensitivityRow,
+			Tree.Text(TEXT("Text_MouseSensitivity"), Style.Body, LOCTEXT("MouseSensitivity", "마우스 감도")), 0.f, true);
+		UCommonTextBlock* Value = Tree.Text(TEXT("Text_MouseSensitivityValue"), Style.Value, FText::FromString(TEXT("1.00")));
+		Value->SetColorAndOpacity(FSlateColor(Palette::Accent));
+		AddColumn(SensitivityRow, Value, 8.f);
+		AddRow(Column, SensitivityRow, 6.f);
+
+		USlider* Slider = Bound(Tree.Add<USlider>(TEXT("Slider_MouseSensitivity")));
+		FSlateBrush Thumb = MakeRoundedBrush(Palette::Text, 8.f);
+		Thumb.ImageSize = FVector2D(16.f, 16.f);
+		FSlateBrush ThumbHovered = MakeRoundedBrush(Palette::Accent, 8.f);
+		ThumbHovered.ImageSize = Thumb.ImageSize;
+		FSlateBrush ThumbDisabled = MakeRoundedBrush(Palette::Muted, 8.f);
+		ThumbDisabled.ImageSize = Thumb.ImageSize;
+		FSliderStyle SliderStyle = Slider->GetWidgetStyle();
+		SliderStyle.SetNormalBarImage(MakeRoundedBrush(Palette::Track, 2.f))
+			.SetHoveredBarImage(MakeRoundedBrush(Palette::PanelLine, 2.f))
+			.SetDisabledBarImage(MakeRoundedBrush(Palette::ButtonDisabled, 2.f))
+			.SetNormalThumbImage(Thumb)
+			.SetHoveredThumbImage(ThumbHovered)
+			.SetDisabledThumbImage(ThumbDisabled)
+			.SetBarThickness(4.f);
+		Slider->SetWidgetStyle(SliderStyle);
+		Slider->SetMinValue(UCombatUserSettings::MinMouseSensitivity);
+		Slider->SetMaxValue(UCombatUserSettings::MaxMouseSensitivity);
+		Slider->SetStepSize(UCombatUserSettings::MouseSensitivityStep);
+		Slider->SetValue(UCombatUserSettings::DefaultMouseSensitivity);
+		// 키보드는 포커스만 있으면 왼쪽·오른쪽 키로 바로 조절한다(게임패드식 잠금 단계 없음).
+		Slider->RequiresControllerLock = false;
+		AddRow(Column, Sized(Tree, TEXT("Box_MouseSensitivity"), Slider, 0.f, 32.f), 4.f);
+		UCommonTextBlock* Hint = Tree.Text(TEXT("Caption_MouseSensitivity"), Style.Caption,
+			LOCTEXT("MouseSensitivityHint", "기본값 1.00 · 끌거나 ←/→ 키로 0.05씩 조절합니다."));
+		Hint->SetAutoWrapText(true);
+		AddRow(Column, Hint, 2.f);
+		AddRow(Column, Tree.Add<USpacer>(TEXT("Spacer_Options")), 0.f)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+
+		AddRow(Column, Sized(Tree, TEXT("Box_Back"),
+			Bound(Tree.Button(TEXT("Btn_Back"), Style.Button, LOCTEXT("OptionsBack", "뒤로"))), 0.f, 44.f), 24.f);
+
+		FViewBuilder View(Blueprint);
+		const FGuid Menu = View.AddResolvedViewModel(UCombatMenuViewModel::StaticClass(), TEXT("Menu"));
+		View.Bind(Menu, TEXT("MouseSensitivityText"), TEXT("Text_MouseSensitivityValue"), TEXT("Text"));
+		if (CompileBlueprint(Blueprint))
+		{
+			SaveAsset(Blueprint);
+		}
+	}
 }
 
 UCombatUIScaffoldCommandlet::UCombatUIScaffoldCommandlet()
@@ -1106,6 +1379,10 @@ int32 UCombatUIScaffoldCommandlet::Main(const FString& Params)
 	const TSubclassOf<UUserWidget> MetricRow = CreateMetricRow(Foundation);
 	CreateGameHUD(Foundation, RosterEntry, MetricRow);
 	CreateExperimentControls(Foundation);
+	CreateConfirmationDialog(Foundation);
+	CreateMainMenu(Foundation);
+	CreateGameMenu(Foundation);
+	CreateOptions(Foundation);
 	UE_LOG(LogCombatUIScaffold, Display, TEXT("전투 UI 스캐폴드 완료"));
 	return 0;
 }

@@ -6,6 +6,7 @@
 
 class UCombatRootLayout;
 class UCombatActivatableWidget;
+class UCombatConfirmationDialog;
 class UCombatExperimentPresetsDataAsset;
 
 // Project Settings > Game > Combat UI. 어떤 WBP를 띄울지는 코드가 아니라 여기서 에디터로 지정한다.
@@ -28,6 +29,22 @@ public:
 	// Menu 레이어에 올라가는 실험 조작 패널 WBP(1 키). 입력 모드는 위젯이 선언한다.
 	UPROPERTY(Config, EditAnywhere, Category = "Widgets")
 	TSoftClassPtr<UCombatActivatableWidget> ExperimentControlsClass;
+
+	// Menu 레이어에 올라가는 게임 메뉴 WBP(Esc). 계속하기·메인 메뉴로·종료.
+	UPROPERTY(Config, EditAnywhere, Category = "Widgets")
+	TSoftClassPtr<UCombatActivatableWidget> GameMenuClass;
+
+	// 프런트엔드 맵(L_FrontEnd)에서 Menu 레이어에 올라가는 메인 메뉴 WBP.
+	UPROPERTY(Config, EditAnywhere, Category = "Widgets|Front End")
+	TSoftClassPtr<UCombatActivatableWidget> MainMenuClass;
+
+	// 메인 메뉴·게임 메뉴의 "설정" 버튼으로 Modal 레이어에 올라가는 설정 화면 WBP(마우스 감도).
+	UPROPERTY(Config, EditAnywhere, Category = "Widgets")
+	TSoftClassPtr<UCombatActivatableWidget> OptionsClass;
+
+	// Modal 레이어에 올라가는 확인 창 WBP. 비워 두면 확인이 필요한 명령(종료·나가기)은 실행되지 않는다.
+	UPROPERTY(Config, EditAnywhere, Category = "Widgets|Dialogs")
+	TSoftClassPtr<UCombatConfirmationDialog> ConfirmationDialogClass;
 
 	// 비워 두면 C++ 기본값(0/50/100/150/200/500ms)을 쓴다.
 	UPROPERTY(Config, EditAnywhere, Category = "Data")

@@ -12,6 +12,7 @@
 #include "EngineUtils.h"
 #include "Misc/App.h"
 #include "TimerManager.h"
+#include "UI/CombatUIManagerSubsystem.h"
 #include "UI/CombatUISettings.h"
 #include "UI/ViewModels/CombatExperimentViewModel.h"
 #include "UI/ViewModels/CombatMatchViewModel.h"
@@ -49,10 +50,17 @@ void ACombatHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		MatchViewModel->ClearRoster();
 	}
-	if (RootLayout)
+	// 루트 레이아웃은 UI 매니저 것이므로 이 HUD가 올린 화면만 내린다(맵 이동이면 매니저가 레이아웃째 버린다).
+	for (const TWeakObjectPtr<UCommonActivatableWidget>& Widget : {GameMenuWidget, GameHUDWidget})
 	{
-		RootLayout->RemoveFromParent();
-		RootLayout = nullptr;
+		if (UCommonActivatableWidget* Active = Widget.Get(); Active && Active->IsActivated())
+		{
+			Active->DeactivateWidget();
+		}
+	}
+	if (UCombatActivatableWidget* Controls = ExperimentControlsWidget.Get(); Controls && Controls->IsActivated())
+	{
+		Controls->DeactivateWidget();
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -74,28 +82,67 @@ void ACombatHUD::CreateViewModels()
 void ACombatHUD::CreateWidgets()
 {
 	// 헤드리스 서버·nullrhi 클라이언트·자동화 테스트에서는 ViewModel만 유지한다.
-	if (!PlayerOwner || !FApp::CanEverRender() || RootLayout)
+	UCombatUIManagerSubsystem* UI = UCombatUIManagerSubsystem::Get(this);
+	if (!PlayerOwner || !FApp::CanEverRender() || !UI || GameHUDWidget.IsValid())
 	{
 		return;
 	}
 	const UCombatUISettings* Settings = GetDefault<UCombatUISettings>();
-	const TSubclassOf<UCombatRootLayout> LayoutClass = Settings->RootLayoutClass.LoadSynchronous();
 	ExperimentControlsClass = Settings->ExperimentControlsClass.LoadSynchronous();
-	if (!LayoutClass)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[CombatUI] Project Settings > Combat UI > RootLayoutClass가 비어 있어 HUD를 표시하지 않습니다."));
-		return;
-	}
-	RootLayout = CreateWidget<UCombatRootLayout>(PlayerOwner, LayoutClass);
-	if (!RootLayout)
-	{
-		return;
-	}
-	RootLayout->AddToPlayerScreen();
 	if (const TSubclassOf<UCombatActivatableWidget> GameHUDClass = Settings->GameHUDClass.LoadSynchronous())
 	{
-		RootLayout->PushToLayer(ECombatUILayer::Game, GameHUDClass);
+		GameHUDWidget = UI->PushContentToLayer(PlayerOwner, ECombatUILayer::Game, GameHUDClass);
 	}
+}
+
+UCombatRootLayout* ACombatHUD::GetRootLayout() const
+{
+	UCombatUIManagerSubsystem* UI = UCombatUIManagerSubsystem::Get(this);
+	return UI && PlayerOwner ? UI->GetRootLayout(PlayerOwner) : nullptr;
+}
+
+void ACombatHUD::SetGameMenuOpen(bool bOpen)
+{
+	if (bOpen == IsGameMenuOpen())
+	{
+		return;
+	}
+	if (!bOpen)
+	{
+		if (UCommonActivatableWidget* Widget = GameMenuWidget.Get(); Widget && Widget->IsActivated())
+		{
+			Widget->DeactivateWidget();
+		}
+		GameMenuWidget.Reset();
+		return;
+	}
+	UCombatUIManagerSubsystem* UI = UCombatUIManagerSubsystem::Get(this);
+	const TSoftClassPtr<UCombatActivatableWidget>& MenuClass = GetDefault<UCombatUISettings>()->GameMenuClass;
+	if (!UI || !PlayerOwner || MenuClass.IsNull() || bGameMenuLoading)
+	{
+		return;
+	}
+	if (ACombatPlayerController* PC = Cast<ACombatPlayerController>(PlayerOwner))
+	{
+		PC->ReleaseCombatInput();
+	}
+	bGameMenuLoading = true;
+	UI->PushStreamedContentToLayer(PlayerOwner, ECombatUILayer::Menu,
+		TSoftClassPtr<UCommonActivatableWidget>(MenuClass.ToSoftObjectPath()),
+		[WeakHUD = TWeakObjectPtr<ACombatHUD>(this)](UCommonActivatableWidget* Widget)
+		{
+			if (ACombatHUD* HUD = WeakHUD.Get())
+			{
+				HUD->bGameMenuLoading = false;
+				HUD->GameMenuWidget = Widget;
+			}
+		});
+}
+
+bool ACombatHUD::IsGameMenuOpen() const
+{
+	const UCommonActivatableWidget* Widget = GameMenuWidget.Get();
+	return bGameMenuLoading || (Widget && Widget->IsActivated());
 }
 
 UObject* ACombatHUD::FindViewModelForPlayer(const APlayerController* PlayerController, const UClass* ViewModelClass)
@@ -103,6 +150,11 @@ UObject* ACombatHUD::FindViewModelForPlayer(const APlayerController* PlayerContr
 	if (!PlayerController || !ViewModelClass)
 	{
 		return nullptr;
+	}
+	// 메뉴 ViewModel은 맵과 상관없이 UI 매니저가 가진다(프런트엔드에는 이 HUD가 없다).
+	if (UObject* MenuViewModel = UCombatUIManagerSubsystem::FindViewModelForPlayer(PlayerController, ViewModelClass))
+	{
+		return MenuViewModel;
 	}
 	if (const ACombatHUD* CombatHUD = Cast<ACombatHUD>(PlayerController->GetHUD()))
 	{
@@ -167,7 +219,7 @@ void ACombatHUD::SetExperimentControlsOpen(bool bOpen)
 			PC->ReleaseCombatInput();
 		}
 		ExperimentViewModel->SetControlsOpen(true);
-		if (RootLayout && ExperimentControlsClass)
+		if (UCombatRootLayout* RootLayout = GetRootLayout(); RootLayout && ExperimentControlsClass)
 		{
 			// 입력 모드(커서·이동/시점 차단)는 위젯의 GetDesiredInputConfig가 선언한다.
 			ExperimentControlsWidget =

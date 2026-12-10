@@ -19,14 +19,9 @@ protected:
 	virtual void NativeOnActivated() override;
 	virtual void NativeOnDeactivated() override;
 	virtual bool NativeOnHandleBackAction() override;
-	virtual UWidget* NativeGetDesiredFocusTarget() const override;
 	virtual FReply NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 
 	// 패널이 Menu 입력을 가져간 동안에도 닫을 수 있는 키(기본: 1, Tab). Class Defaults에서 바꾼다.
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TArray<FKey> CloseKeys;
-
-	// 열렸을 때 게임패드/키보드 포커스를 받을 위젯(보통 첫 버튼).
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-	TObjectPtr<UWidget> DefaultFocusWidget;
 };

@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UE5 서버 리와인드(Lag Compensation) 플로우</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #020617;
+    color: #e2e8f0;
+    font-family: 'JetBrains Mono', 'Malgun Gothic', monospace;
+    padding: 28px;
+  }
+  .header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+  .pulse-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #22d3ee;
+    box-shadow: 0 0 12px #22d3ee;
+    animation: pulse 2s infinite;
+    flex-shrink: 0;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 12px #22d3ee; }
+    50% { opacity: .45; box-shadow: 0 0 4px #22d3ee; }
+  }
+  h1 { font-size: 20px; font-weight: 700; color: #f8fafc; letter-spacing: .5px; }
+  .subtitle { font-size: 12px; color: #64748b; margin: 10px 0 20px 26px; line-height: 1.6; }
+  .subtitle b { color: #94a3b8; font-weight: 600; }
+  .diagram-card {
+    border: 1px solid #1e293b;
+    border-radius: 12px;
+    background: #0f172a;
+    padding: 12px;
+    overflow-x: auto;
+  }
+  svg { display: block; width: 100%; min-width: 980px; height: auto; }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    margin-top: 20px;
+  }
+  .card {
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .card-header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .card-dot { width: 9px; height: 9px; border-radius: 50%; }
+  .card-dot.cyan { background: #22d3ee; }
+  .card-dot.violet { background: #a78bfa; }
+  .card-dot.emerald { background: #34d399; }
+  .card h3 { font-size: 12px; font-weight: 600; color: #f1f5f9; }
+  .card ul { list-style: none; }
+  .card li {
+    font-size: 10.5px;
+    color: #94a3b8;
+    line-height: 1.75;
+    padding-left: 12px;
+    position: relative;
+  }
+  .card li::before { content: "•"; position: absolute; left: 0; color: #475569; }
+  .card li code { color: #cbd5e1; background: #1e293b; padding: 0 4px; border-radius: 3px; font-size: 10px; }
+  .footer { margin-top: 18px; font-size: 10px; color: #475569; text-align: center; line-height: 1.7; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="pulse-dot"></div>
+  <h1>UE5 서버 리와인드 플로우 (Server-Authority Lag Compensation)</h1>
+</div>
+<div class="subtitle">
+  UE5_Latency-Resilient-Multiplayer-Combat · 클라이언트는 <b>{ShotId, LifeId, ServerFireTime, AimRotation}</b>만 보내고,
+  서버가 <b>사수의 발사 시점 포즈</b>와 <b>표적의 과거 캡슐(Ping/2 보정)</b>로 판정한다. 캐릭터는 실제로 움직이지 않는다.
+</div>
+
+<div class="diagram-card">
+<svg viewBox="0 0 1180 2560" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+    </pattern>
+    <marker id="ar-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/></marker>
+    <marker id="ar-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#22d3ee"/></marker>
+    <marker id="ar-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399"/></marker>
+    <marker id="ar-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#fb7185"/></marker>
+    <marker id="ar-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#fb923c"/></marker>
+    <marker id="ar-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a78bfa"/></marker>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="2560" fill="#020617"/>
+  <rect x="0" y="0" width="1180" height="2560" fill="url(#grid)"/>
+
+  <!-- Lane boundaries -->
+  <rect x="28" y="36" width="524" height="2434" rx="12" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="8,4" opacity="0.55"/>
+  <text x="48" y="66" font-size="12" font-weight="700" fill="#22d3ee" letter-spacing="1">CLIENT — 사수</text>
+  <rect x="628" y="36" width="524" height="2434" rx="12" fill="none" stroke="#34d399" stroke-width="1.5" stroke-dasharray="8,4" opacity="0.55"/>
+  <text x="648" y="66" font-size="12" font-weight="700" fill="#34d399" letter-spacing="1">SERVER — 권위</text>
+
+  <!-- Section labels -->
+  <text x="60" y="90" font-size="9" fill="#64748b" letter-spacing="2">01 · TIME SYNC — 서버 시계 추정 (루프, 1초 간격)</text>
+  <text x="660" y="342" font-size="9" fill="#64748b" letter-spacing="2">02 · HISTORY RECORD — 서버 전용 · 60Hz</text>
+  <text x="60" y="692" font-size="9" fill="#64748b" letter-spacing="2">03 · SHOT — 발사마다</text>
+
+  <!-- ============ ARROWS (behind boxes) ============ -->
+  <!-- 01 time sync -->
+  <path d="M 500,132 L 659,132" fill="none" stroke="#fb923c" stroke-width="1.5" marker-end="url(#ar-orange)"/>
+  <text x="580" y="124" font-size="8" fill="#fb923c" text-anchor="middle">ServerRequestTime</text>
+  <path d="M 660,150 L 580,150 L 580,242 L 501,242" fill="none" stroke="#fb923c" stroke-width="1.5" marker-end="url(#ar-orange)"/>
+  <text x="574" y="160" font-size="8" fill="#fb923c" text-anchor="end">ClientReceiveTime(ServerTime)</text>
+  <path d="M 60,242 L 44,242 L 44,132 L 59,132" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#ar-cyan)"/>
+  <text transform="translate(38,192) rotate(-90)" font-size="8" fill="#22d3ee" text-anchor="middle">1초 간격</text>
+
+  <!-- 02 history -->
+  <path d="M 880,414 L 880,449" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,514 L 880,559" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <!-- buffer read to shooter sample -->
+  <path d="M 660,604 L 642,604 L 642,1726 L 659,1726" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#ar-violet)"/>
+  <text transform="translate(636,1700) rotate(-90)" font-size="8" fill="#a78bfa" text-anchor="middle">Sample() 읽기</text>
+
+  <!-- 03 shot flow -->
+  <path d="M 280,764 L 280,799" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ar-cyan)"/>
+  <path d="M 280,888 L 280,929" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ar-cyan)"/>
+  <path d="M 500,958 L 659,958" fill="none" stroke="#fb923c" stroke-width="2" marker-end="url(#ar-orange)"/>
+  <text x="580" y="950" font-size="8" fill="#fb923c" text-anchor="middle">RPC ServerFire(Command)</text>
+  <path d="M 880,986 L 880,1019" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,1076 L 880,1107" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,1172 L 880,1207" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <text x="890" y="1193" font-size="8" fill="#94a3b8">No</text>
+  <path d="M 880,1272 L 880,1307" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <text x="890" y="1293" font-size="8" fill="#94a3b8">No</text>
+  <path d="M 880,1372 L 880,1407" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <text x="890" y="1393" font-size="8" fill="#94a3b8">No</text>
+  <path d="M 880,1472 L 880,1507" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <text x="890" y="1493" font-size="8" fill="#94a3b8">No</text>
+  <path d="M 880,1572 L 880,1599" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <text x="890" y="1591" font-size="8" fill="#94a3b8">모두 No → 진행</text>
+  <!-- yes branches (rose) -->
+  <path d="M 1000,1140 L 1015,1140 L 1015,1290 L 1029,1290" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#ar-rose)"/>
+  <text x="1006" y="1133" font-size="8" fill="#fb7185" text-anchor="middle">Yes</text>
+  <path d="M 1000,1240 L 1015,1240 L 1015,1262 L 1029,1262" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#ar-rose)"/>
+  <path d="M 1000,1340 L 1029,1340" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#ar-rose)"/>
+  <path d="M 1000,1440 L 1015,1440 L 1015,1320 L 1029,1320" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#ar-rose)"/>
+  <path d="M 1000,1540 L 1015,1540 L 1015,1352 L 1029,1352" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#ar-rose)"/>
+  <!-- MissingHistory elbow -->
+  <path d="M 1100,1716 L 1124,1716 L 1124,1395 L 1085,1395 L 1085,1381" fill="none" stroke="#fb7185" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#ar-rose)"/>
+  <text transform="translate(1131,1700) rotate(-90)" font-size="8" fill="#fb7185" text-anchor="middle">MissingHistory</text>
+  <!-- resolve chain -->
+  <path d="M 880,1656 L 880,1689" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,1762 L 880,1799" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,1864 L 880,1899" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,1964 L 880,1999" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,2088 L 880,2119" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,2176 L 880,2209" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,2274 L 880,2309" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ar-emerald)"/>
+  <path d="M 880,2366 L 880,2395" fill="none" stroke="#fb923c" stroke-width="1.5" marker-end="url(#ar-orange)"/>
+  <!-- back to client -->
+  <path d="M 660,2338 L 580,2338 L 580,2390 L 501,2390" fill="none" stroke="#fb923c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#ar-orange)"/>
+  <text x="580" y="2330" font-size="8" fill="#fb923c" text-anchor="middle">MulticastShot — FX (모든 클라이언트)</text>
+  <path d="M 660,2424 L 596,2424 L 596,2412 L 501,2412" fill="none" stroke="#fb923c" stroke-width="1.5" marker-end="url(#ar-orange)"/>
+  <text x="600" y="2440" font-size="8" fill="#fb923c" text-anchor="middle">ClientShotResult — ack</text>
+
+  <!-- ============ BOXES ============ -->
+  <!-- 01 time sync -->
+  <rect x="60" y="100" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="60" y="100" width="440" height="64" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="280" y="124" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">CombatTimeSyncComponent tick (1초마다)</text>
+  <text x="280" y="143" font-size="9" fill="#94a3b8" text-anchor="middle">ServerRequestTime(Sequence, RealTime) — 서버 RPC</text>
+
+  <rect x="660" y="100" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="660" y="100" width="440" height="64" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="124" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">서버: 수신 즉시 응답</text>
+  <text x="880" y="143" font-size="9" fill="#94a3b8" text-anchor="middle">ClientReceiveTime(Sequence, SentAt, ServerTime)</text>
+
+  <rect x="60" y="210" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="60" y="210" width="440" height="64" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="280" y="234" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">RTT = Now − SentAt (0~3s · Sequence 일치 확인)</text>
+  <text x="280" y="253" font-size="9" fill="#94a3b8" text-anchor="middle">Offset = ServerTime + RTT/2 − Now → ServerTime = RealTime + Offset</text>
+
+  <!-- 02 history -->
+  <rect x="660" y="350" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="660" y="350" width="440" height="64" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="374" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">RewindHistoryComponent::TickComponent</text>
+  <text x="880" y="393" font-size="9" fill="#94a3b8" text-anchor="middle">TG_PostPhysics · RecordInterval 1/60s · 서버만 (HasAuthority)</text>
+
+  <rect x="660" y="450" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="660" y="450" width="440" height="64" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="474" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">RecordNow() → Capture(ACombatCharacter)</text>
+  <text x="880" y="493" font-size="9" fill="#94a3b8" text-anchor="middle">Time · Location · ViewLocation · Velocity · LifeId · Team · 캡슐 · bAlive</text>
+
+  <rect x="660" y="560" width="440" height="88" rx="6" fill="#0f172a"/>
+  <rect x="660" y="560" width="440" height="88" rx="6" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="880" y="584" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">FRewindHistoryBuffer (링 버퍼)</text>
+  <text x="880" y="604" font-size="9" fill="#94a3b8" text-anchor="middle">capacity = (0.75+0.35)×60+3 ≈ 66프레임 @60Hz</text>
+  <text x="880" y="624" font-size="8" fill="#a78bfa" text-anchor="middle">리스폰 → PossessedBy → LifeId 재생성 + ResetHistory()</text>
+
+  <!-- guard note -->
+  <rect x="60" y="560" width="440" height="88" rx="6" fill="#0f172a"/>
+  <rect x="60" y="560" width="440" height="88" rx="6" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4,4"/>
+  <text x="280" y="582" font-size="10" fill="#cbd5e1" text-anchor="middle" font-weight="600">Sample() 보간 가드 (RewindHistoryComponent.cpp:40)</text>
+  <text x="280" y="602" font-size="8.5" fill="#94a3b8" text-anchor="middle">LifeId / Team / bAlive 변경, 또는 프레임 간 거리 &gt; MaxInterpolationDistance(300cm)</text>
+  <text x="280" y="620" font-size="8.5" fill="#94a3b8" text-anchor="middle">→ 보간 거부(return false) — 리스폰·사망·텔리포트 경계 보간 금지</text>
+
+  <!-- 03 shot: client side -->
+  <rect x="60" y="700" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="60" y="700" width="440" height="64" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="280" y="724" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">좌클릭 → WeaponFireComponent::FireWeapon()</text>
+  <text x="280" y="743" font-size="9" fill="#94a3b8" text-anchor="middle">체크: 탄약 / 화력 제한 / TimeSync.IsReady()</text>
+
+  <rect x="60" y="800" width="440" height="88" rx="6" fill="#0f172a"/>
+  <rect x="60" y="800" width="440" height="88" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="280" y="824" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">FCombatShotCommand 생성</text>
+  <text x="280" y="844" font-size="9" fill="#94a3b8" text-anchor="middle">{ ShotId, LifeId, ServerFireTime, AimRotation }</text>
+  <text x="280" y="864" font-size="8" fill="#22d3ee" text-anchor="middle">위치 / 피해량 / 표적은 보내지 않음 (클라이언트 신뢰 불가)</text>
+
+  <rect x="60" y="930" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="60" y="930" width="440" height="56" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="280" y="951" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">RPC ServerFire(Command)</text>
+  <text x="280" y="969" font-size="8" fill="#94a3b8" text-anchor="middle">ServerFireTime = GetServerTime() (동기화 추정 서버 시각)</text>
+
+  <!-- 03 shot: server side -->
+  <rect x="660" y="930" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="660" y="930" width="440" height="56" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="951" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">WeaponFireComponent::ProcessShotCommand()</text>
+  <text x="880" y="969" font-size="8" fill="#94a3b8" text-anchor="middle">서버 측 처리</text>
+
+  <rect x="660" y="1020" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="660" y="1020" width="440" height="56" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="1041" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">ValidateCommand() — 명령 검증</text>
+  <text x="880" y="1059" font-size="8" fill="#94a3b8" text-anchor="middle">실패하면 ClientShotResult(Rejection) + HUD 사유 표시</text>
+
+  <!-- decision diamonds -->
+  <polygon points="880,1108 1000,1140 880,1172 760,1140" fill="#0f172a"/>
+  <polygon points="880,1108 1000,1140 880,1172 760,1140" fill="rgba(120,53,15,0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="880" y="1138" font-size="10" fill="#fde68a" text-anchor="middle">LifeId 다름?</text>
+  <text x="880" y="1154" font-size="8" fill="#fb7185" text-anchor="middle">InvalidLife (리스폰 전 구 세대)</text>
+
+  <polygon points="880,1208 1000,1240 880,1272 760,1240" fill="#0f172a"/>
+  <polygon points="880,1208 1000,1240 880,1272 760,1240" fill="rgba(120,53,15,0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="880" y="1238" font-size="10" fill="#fde68a" text-anchor="middle">ShotId ≤ 직전?</text>
+  <text x="880" y="1254" font-size="8" fill="#fb7185" text-anchor="middle">InvalidSequence (리플레이 차단)</text>
+
+  <polygon points="880,1308 1000,1340 880,1372 760,1340" fill="#0f172a"/>
+  <polygon points="880,1308 1000,1340 880,1372 760,1340" fill="rgba(120,53,15,0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="880" y="1338" font-size="10" fill="#fde68a" text-anchor="middle">ShotTime &gt; Now+0.05s?</text>
+  <text x="880" y="1354" font-size="8" fill="#fb7185" text-anchor="middle">Future</text>
+
+  <polygon points="880,1408 1000,1440 880,1472 760,1440" fill="#0f172a"/>
+  <polygon points="880,1408 1000,1440 880,1472 760,1440" fill="rgba(120,53,15,0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="880" y="1438" font-size="10" fill="#fde68a" text-anchor="middle">Now − ShotTime &gt; 0.75s?</text>
+  <text x="880" y="1454" font-size="8" fill="#fb7185" text-anchor="middle">TooOld (리와인드 윈도우 초과)</text>
+
+  <polygon points="880,1508 1000,1540 880,1572 760,1540" fill="#0f172a"/>
+  <polygon points="880,1508 1000,1540 880,1572 760,1540" fill="rgba(120,53,15,0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="880" y="1538" font-size="10" fill="#fde68a" text-anchor="middle">시간 역순 · 화력 위반?</text>
+  <text x="880" y="1554" font-size="8" fill="#fb7185" text-anchor="middle">OutOfOrderTime / FireTooFast</text>
+
+  <!-- reject box -->
+  <rect x="1030" y="1250" width="110" height="130" rx="6" fill="#0f172a"/>
+  <rect x="1030" y="1250" width="110" height="130" rx="6" fill="rgba(136,19,55,0.4)" stroke="#fb7185" stroke-width="1.5"/>
+  <text x="1085" y="1286" font-size="12" fill="#fda4af" text-anchor="middle" font-weight="700">거절</text>
+  <text x="1085" y="1310" font-size="8" fill="#94a3b8" text-anchor="middle">ClientShotResult</text>
+  <text x="1085" y="1326" font-size="8" fill="#94a3b8" text-anchor="middle">(Rejection)</text>
+
+  <!-- resolve chain -->
+  <rect x="660" y="1600" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="660" y="1600" width="440" height="56" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="1621" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">WeaponHitValidationComponent::Resolve()</text>
+  <text x="880" y="1639" font-size="8" fill="#94a3b8" text-anchor="middle">ShotTime = min(Command.ServerFireTime, Now)</text>
+
+  <rect x="660" y="1690" width="440" height="72" rx="6" fill="#0f172a"/>
+  <rect x="660" y="1690" width="440" height="72" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="1712" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">사수 리와인드: RewindHistory.Sample(ShotTime)</text>
+  <text x="880" y="1730" font-size="9" fill="#94a3b8" text-anchor="middle">→ 발사한 순간 사수의 포즈 (ViewLocation · Velocity · 캡슐)</text>
+  <text x="880" y="1748" font-size="8" fill="#fb7185" text-anchor="middle">샘플 실패 · 사망 · LifeId 불일치 → MissingHistory</text>
+
+  <rect x="660" y="1800" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="660" y="1800" width="440" height="64" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="1824" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">퍼짐: FRandomStream (seed = 서버 처리 순서)</text>
+  <text x="880" y="1843" font-size="9" fill="#94a3b8" text-anchor="middle">시작점 = 과거 사수 ViewLocation · 조준 = AimRotation</text>
+
+  <rect x="660" y="1900" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="660" y="1900" width="440" height="64" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="1924" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">1차: 현재 월드 LineTraceSingle</text>
+  <text x="880" y="1943" font-size="9" fill="#94a3b8" text-anchor="middle">엄폐물만 — ACombatCharacter 전부 ignore</text>
+
+  <rect x="660" y="2000" width="440" height="88" rx="6" fill="#0f172a"/>
+  <rect x="660" y="2000" width="440" height="88" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="2024" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">2차: 표적별 과거 캡슐 판정</text>
+  <text x="880" y="2044" font-size="9" fill="#94a3b8" text-anchor="middle">TargetTime = ShotTime − min(Ping/2 + DisplayDelay, 0.35s)</text>
+  <text x="880" y="2062" font-size="9" fill="#94a3b8" text-anchor="middle">Sample(TargetTime) → 과거 캡슐 → IntersectCapsule()</text>
+  <text x="880" y="2080" font-size="8" fill="#a78bfa" text-anchor="middle">선-캡슐 해석적 교차 (몸통 2차방정식 + 스프링 구)</text>
+
+  <rect x="660" y="2120" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="660" y="2120" width="440" height="56" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="2141" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">가장 가까운 히트 → ValidatedTarget</text>
+  <text x="880" y="2159" font-size="8" fill="#94a3b8" text-anchor="middle">없으면 비어방 (FX만)</text>
+
+  <rect x="660" y="2210" width="440" height="64" rx="6" fill="#0f172a"/>
+  <rect x="660" y="2210" width="440" height="64" rx="6" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="880" y="2234" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">ApplyValidatedDamage()</text>
+  <text x="880" y="2253" font-size="9" fill="#94a3b8" text-anchor="middle">Target · LifeId · 생존 재확인 → ApplyPointDamage → TakeDamage</text>
+
+  <rect x="660" y="2310" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="660" y="2310" width="440" height="56" rx="6" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="880" y="2331" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">MulticastShot (Unreliable)</text>
+  <text x="880" y="2349" font-size="8" fill="#94a3b8" text-anchor="middle">발사선 FX — 모든 클라이언트</text>
+
+  <rect x="660" y="2396" width="440" height="56" rx="6" fill="#0f172a"/>
+  <rect x="660" y="2396" width="440" height="56" rx="6" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="880" y="2417" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">ClientShotResult (ack → 사수만)</text>
+  <text x="880" y="2435" font-size="8" fill="#94a3b8" text-anchor="middle">bUsedRewind · ShotAgeSeconds · TargetAgeSeconds</text>
+
+  <!-- client bottom -->
+  <rect x="60" y="2356" width="440" height="88" rx="6" fill="#0f172a"/>
+  <rect x="60" y="2356" width="440" height="88" rx="6" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="280" y="2380" font-size="11" fill="#e2e8f0" text-anchor="middle" font-weight="600">OnShotResult (사수 클라이언트)</text>
+  <text x="280" y="2400" font-size="9" fill="#94a3b8" text-anchor="middle">HUD: ShotAge(서버 처리 소요) / TargetAge(표적 되감기)</text>
+  <text x="280" y="2420" font-size="8" fill="#22d3ee" text-anchor="middle">명중 확인 피드백 · 카메라 셰이크</text>
+
+  <!-- legend -->
+  <rect x="60" y="2498" width="18" height="12" rx="2" fill="rgba(8,51,68,0.4)" stroke="#22d3ee"/>
+  <text x="84" y="2508" font-size="9" fill="#94a3b8">클라이언트 동작</text>
+  <rect x="190" y="2498" width="18" height="12" rx="2" fill="rgba(6,78,59,0.4)" stroke="#34d399"/>
+  <text x="214" y="2508" font-size="9" fill="#94a3b8">서버 처리</text>
+  <rect x="300" y="2498" width="18" height="12" rx="2" fill="rgba(76,29,149,0.4)" stroke="#a78bfa"/>
+  <text x="324" y="2508" font-size="9" fill="#94a3b8">이력 버퍼</text>
+  <polygon points="414,2498 428,2504 414,2510 400,2504" fill="rgba(120,53,15,0.3)" stroke="#fbbf24"/>
+  <text x="438" y="2508" font-size="9" fill="#94a3b8">판정 (Yes = 거절)</text>
+  <rect x="560" y="2498" width="18" height="12" rx="2" fill="rgba(136,19,55,0.4)" stroke="#fb7185"/>
+  <text x="584" y="2508" font-size="9" fill="#94a3b8">거절</text>
+  <rect x="650" y="2498" width="18" height="12" rx="2" fill="rgba(251,146,60,0.3)" stroke="#fb923c"/>
+  <text x="674" y="2508" font-size="9" fill="#94a3b8">네트워크 이벤트 (RPC/FX/ack)</text>
+  <rect x="860" y="2498" width="18" height="12" rx="2" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-dasharray="3,2"/>
+  <text x="884" y="2508" font-size="9" fill="#94a3b8">가드 / 부연</text>
+</svg>
+</div>
+
+<div class="cards">
+  <div class="card">
+    <div class="card-header"><div class="card-dot cyan"></div><h3>리와인드 윈도우</h3></div>
+    <ul>
+      <li><code>MaxRewindSeconds</code> 0.75s — 초과 시 <code>TooOld</code></li>
+      <li><code>FutureTolerance</code> 0.05s — 미래 시점 <code>Future</code></li>
+      <li>표적 되감기 = min(Ping/2 + DisplayDelay, <code>0.35s</code>)</li>
+      <li>버퍼 ≈ (0.75+0.35)×60+3 = <b>66프레임</b> @60Hz</li>
+      <li>설정: <code>DA_CombatNetwork</code> → GameState 복제</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-header"><div class="card-dot violet"></div><h3>경계 가드</h3></div>
+    <ul>
+      <li>보간 거부: LifeId / Team / bAlive 변경 또는 프레임 간 &gt;300cm</li>
+      <li>리스폰: <code>PossessedBy</code> → LifeId 재생성 + <code>ResetHistory()</code></li>
+      <li>LifeId 불일치 샷 = <code>InvalidLife</code> (구 세대 리플레이 차단)</li>
+      <li>엄폐물은 현재 월드, 캐릭터만 과거 캡슐</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-header"><div class="card-dot emerald"></div><h3>검증 / 측정</h3></div>
+    <ul>
+      <li>Rewind 자동화 테스트 9개 (경계·캡슐 교차·리플레이·히치)</li>
+      <li>이동 표적 명중 복원: 끄기 <b>35.6%</b> → 켜기 <b>94.4%</b></li>
+      <li><code>Tools/Measure-Rewind.ps1</code> + RewindBenchmarkComponent</li>
+      <li>F6: <code>GameState.bEnabled</code> 토글 → 전체 세션 반영</li>
+    </ul>
+  </div>
+</div>
+
+<div class="footer">
+  UE5_Latency-Resilient-Multiplayer-Combat · Rewind Flow Diagram · 2026-12-16<br>
+  소스: WeaponFireComponent.cpp · RewindHistoryComponent.cpp · WeaponHitValidationComponent.cpp · CombatTimeSyncComponent.cpp
+</div>
+
+</body>
+</html>

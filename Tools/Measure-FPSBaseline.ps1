@@ -1,5 +1,5 @@
 param(
-    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.7',
+    [string]$EngineRoot = 'C:\Program Files\Epic Games\UE_5.8',
     [int]$Port = 18777,
     [ValidateRange(1, 10)][int]$Repeats = 3,
     [ValidateRange(8, 60)][int]$Samples = 24,
